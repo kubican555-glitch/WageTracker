@@ -4137,28 +4137,10 @@
                                                     </div>
                                                 </div>
 
-                                                {/* Bottom row: Clean Hours + Colleague Avatars */}
-                                                <div className="w-full flex flex-col items-center gap-0.5 pb-0.5">
-                                                    {s ? (
-                                                        <span className={`block text-[11px] font-semibold leading-none truncate tabular-nums ${
-                                                            isRecentlySaved ? 'animate-pill-pop ' : ''
-                                                        }${
-                                                            s.type === 'vacation' 
-                                                                ? 'text-emerald-600 dark:text-emerald-400' 
-                                                                : s.type === 'sick' 
-                                                                    ? 'text-orange-600 dark:text-orange-400' 
-                                                                    : 'text-[#007AFF] dark:text-[#0A84FF]'
-                                                        }`} title={s.raw ? `${s.raw} (${formatHrs(s.netMinutes)})` : formatHrs(s.netMinutes)}>
-                                                            {badgeText}
-                                                        </span>
-                                                    ) : hol ? (
-                                                        <span className="block text-[9px] font-semibold text-rose-500 dark:text-rose-400 leading-none truncate">Svátek</span>
-                                                    ) : isToday && dayPeers.length === 0 ? (
-                                                        <span className="block text-[9px] font-semibold text-[#007AFF] dark:text-[#0A84FF] leading-none">Dnes</span>
-                                                    ) : null}
-
+                                                {/* Middle row: Colleague Avatars above worked hours */}
+                                                <div className="w-full flex items-center justify-center -space-x-1 min-h-[16px]">
                                                     {dayPeers.length > 0 && (
-                                                        <div className="flex items-center justify-center -space-x-1 pt-0.5">
+                                                        <>
                                                             {dayPeers.slice(0, 3).map(p => (
                                                                 <PeerAvatar
                                                                     key={p.pin}
@@ -4174,7 +4156,30 @@
                                                                     +{dayPeers.length - 3}
                                                                 </span>
                                                             )}
-                                                        </div>
+                                                        </>
+                                                    )}
+                                                </div>
+
+                                                {/* Bottom row: Clean Hours always pinned in the same spot */}
+                                                <div className="w-full text-center pb-0.5">
+                                                    {s ? (
+                                                        <span className={`block text-[11px] font-semibold leading-none truncate tabular-nums ${
+                                                            isRecentlySaved ? 'animate-pill-pop ' : ''
+                                                        }${
+                                                            s.type === 'vacation' 
+                                                                ? 'text-emerald-600 dark:text-emerald-400' 
+                                                                : s.type === 'sick' 
+                                                                    ? 'text-orange-600 dark:text-orange-400' 
+                                                                    : 'text-[#007AFF] dark:text-[#0A84FF]'
+                                                        }`} title={s.raw ? `${s.raw} (${formatHrs(s.netMinutes)})` : formatHrs(s.netMinutes)}>
+                                                            {badgeText}
+                                                        </span>
+                                                    ) : hol ? (
+                                                        <span className="block text-[9px] font-semibold text-rose-500 dark:text-rose-400 leading-none truncate">Svátek</span>
+                                                    ) : isToday ? (
+                                                        <span className="block text-[9px] font-semibold text-[#007AFF] dark:text-[#0A84FF] leading-none">Dnes</span>
+                                                    ) : (
+                                                        <span className="block h-[11px]"></span>
                                                     )}
                                                 </div>
                                             </div>
