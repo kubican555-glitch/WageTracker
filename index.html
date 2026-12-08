@@ -316,38 +316,11 @@
             animation: slideInFromLeft 0.2s cubic-bezier(0.25, 1, 0.5, 1) both;
         }
 
-        /* Modern CSS View Transitions API Styling */
-        ::view-transition-old(root),
-        ::view-transition-new(root) {
-            animation-duration: 0.22s;
-            animation-timing-function: var(--ease-ios);
-        }
-        ::view-transition-old(root) {
-            animation-name: vt-fade-out;
-        }
-        ::view-transition-new(root) {
-            animation-name: vt-fade-in;
-        }
-
-        @keyframes vt-fade-out {
-            from { opacity: 1; transform: scale(1); }
-            to { opacity: 0; transform: scale(0.985); }
-        }
-        @keyframes vt-fade-in {
-            from { opacity: 0; transform: scale(1.015); }
-            to { opacity: 1; transform: scale(1); }
-        }
-
         @media (prefers-reduced-motion: reduce) {
             *, *::before, *::after {
                 animation-duration: 0.01ms !important;
                 animation-iteration-count: 1 !important;
                 transition-duration: 0.01ms !important;
-            }
-            ::view-transition-group(*),
-            ::view-transition-old(*),
-            ::view-transition-new(*) {
-                animation: none !important;
             }
         }
 
@@ -1240,18 +1213,7 @@
             const [activePin, setActivePin] = useState(() => localStorage.getItem('wage-tracker-pin'));
             const [profileName, setProfileName] = useState('');
             const [currentDate, setCurrentDate] = useState(new Date());
-            const [activeTab, setActiveTabRaw] = useState('calendar'); 
-            const setActiveTab = (newTab) => {
-                if (typeof document !== 'undefined' && document.startViewTransition) {
-                    document.startViewTransition(() => {
-                        ReactDOM.flushSync(() => {
-                            setActiveTabRaw(newTab);
-                        });
-                    });
-                } else {
-                    setActiveTabRaw(newTab);
-                }
-            };
+            const [activeTab, setActiveTab] = useState('calendar');
             const [shifts, setShifts] = useState({});
             const [editingDate, setEditingDate] = useState(null);
             const [selectedDaySummary, setSelectedDaySummary] = useState(null); // dateStr for quick preview sheet
@@ -6191,7 +6153,7 @@
                     )}
 
                     {/* --- BOTTOM NAVIGATION BAR (Edge-to-Edge iOS Tab Bar) --- */}
-                    <nav className="fixed bottom-0 inset-x-0 z-50 bg-white/90 dark:bg-[#151B26]/90 backdrop-blur-xl border-t border-slate-200/80 dark:border-[#232C3B] pb-safe">
+                    <nav className="fixed bottom-0 inset-x-0 z-50 bg-white dark:bg-[#151B26] border-t border-slate-200/80 dark:border-[#232C3B] pb-safe">
                         <div className="max-w-md mx-auto flex justify-around items-center px-2 pt-1.5 pb-1">
                         {(() => {
                             const tabs = [
