@@ -143,8 +143,8 @@ function buildIcs(shifts, settings, showEarnings) {
         'METHOD:PUBLISH',
         'X-WR-CALNAME:WageTracker – Směny',
         'X-WR-TIMEZONE:Europe/Prague',
-        'REFRESH-INTERVAL;VALUE=DURATION:PT1H',
-        'X-PUBLISHED-TTL:PT1H',
+        'REFRESH-INTERVAL;VALUE=DURATION:PT15M',
+        'X-PUBLISHED-TTL:PT15M',
         // Standard RFC 5545 VTIMEZONE for Europe/Prague (CET/CEST)
         'BEGIN:VTIMEZONE',
         'TZID:Europe/Prague',
