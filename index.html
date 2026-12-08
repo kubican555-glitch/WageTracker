@@ -1204,6 +1204,19 @@
 
             // Export přehledu a konfigurace zprávy
             const [showExportModal, setShowExportModal] = useState(false);
+
+            // Import směn ze screenshotu (Gemini Vision AI)
+            const [showImportModal, setShowImportModal] = useState(false);
+            const [importImages, setImportImages] = useState([]); // [{ id, name, previewUrl, data, mimeType }]
+            const [importLoading, setImportLoading] = useState(false);
+            const [importSaving, setImportSaving] = useState(false);
+            const [importError, setImportError] = useState('');
+            const [importRows, setImportRows] = useState([]); // [{ id, day, weekday, start, end, breakMins, note, selected }]
+            const [importTargetYear, setImportTargetYear] = useState(new Date().getFullYear());
+            const [importTargetMonth, setImportTargetMonth] = useState(new Date().getMonth());
+            const [importRate, setImportRate] = useState('');
+            const [importContract, setImportContract] = useState('HPP');
+            const importFileInputRef = useRef(null);
             const [exportFormat, setExportFormat] = useState('text'); // 'text' | 'compact' | 'csv'
             const [exportConfig, setExportConfig] = useState({
                 includeHeader: true,
@@ -1370,7 +1383,7 @@
 
             // Zamezení scrollování stránky/pozadí při otevřeném dialogu/modalu
             useEffect(() => {
-                const isAnyModalOpen = Boolean(editingDate || selectedDaySummary || showBulkModal || showExportModal || pendingEditorNav);
+                const isAnyModalOpen = Boolean(editingDate || selectedDaySummary || showBulkModal || showExportModal || showImportModal || pendingEditorNav);
                 if (isAnyModalOpen) {
                     document.body.classList.add('modal-open');
                 } else {
@@ -1379,7 +1392,7 @@
                 return () => {
                     document.body.classList.remove('modal-open');
                 };
-            }, [editingDate, selectedDaySummary, showBulkModal, showExportModal, pendingEditorNav]);
+            }, [editingDate, selectedDaySummary, showBulkModal, showExportModal, showImportModal, pendingEditorNav]);
 
             const saveSettings = async (newSettings) => {
                 setSettings(newSettings);
@@ -2046,6 +2059,232 @@
                     setTimeout(() => { setShowBulkModal(false); setBulkStatus(''); setBulkRate(''); }, 1200);
                 } catch (err) { setBulkStatus('Chyba databáze.'); }
                 setBulkLoading(false);
+            };
+
+            // --- Import směn ze screenshotu (komprese, detekce měsíce, AI analýza, hromadné uložení) ---
+            const czechWeekdayToJsDay = (wd) => {
+                if (!wd) return -1;
+                const norm = String(wd).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+                if (norm.startsWith('ne')) return 0;
+                if (norm.startsWith('po')) return 1;
+                if (norm.startsWith('ut')) return 2;
+                if (norm.startsWith('st')) return 3;
+                if (norm.startsWith('ct')) return 4;
+                if (norm.startsWith('pa')) return 5;
+                if (norm.startsWith('so')) return 6;
+                return -1;
+            };
+
+            const compressImageForAi = (file) => new Promise((resolve, reject) => {
+                const objectUrl = URL.createObjectURL(file);
+                const img = new Image();
+                img.onload = () => {
+                    try {
+                        const maxDim = 1600;
+                        let w = img.naturalWidth || img.width;
+                        let h = img.naturalHeight || img.height;
+                        if (w > maxDim || h > maxDim) {
+                            const ratio = Math.min(maxDim / w, maxDim / h);
+                            w = Math.round(w * ratio);
+                            h = Math.round(h * ratio);
+                        }
+                        const canvas = document.createElement('canvas');
+                        canvas.width = w;
+                        canvas.height = h;
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(img, 0, 0, w, h);
+                        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+                        const base64 = dataUrl.split(',')[1];
+                        URL.revokeObjectURL(objectUrl);
+                        resolve({
+                            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                            name: file.name || 'screenshot.jpg',
+                            previewUrl: dataUrl,
+                            data: base64,
+                            mimeType: 'image/jpeg'
+                        });
+                    } catch (err) {
+                        URL.revokeObjectURL(objectUrl);
+                        reject(err);
+                    }
+                };
+                img.onerror = () => {
+                    URL.revokeObjectURL(objectUrl);
+                    reject(new Error('Obrázek se nepodařilo načíst.'));
+                };
+                img.src = objectUrl;
+            });
+
+            const openScreenshotImportModal = () => {
+                setImportImages([]);
+                setImportRows([]);
+                setImportError('');
+                setImportLoading(false);
+                setImportSaving(false);
+                setImportTargetYear(year);
+                setImportTargetMonth(month);
+                setImportRate(String(settings.defaultRate || 180));
+                setImportContract(settings.defaultContract || 'HPP');
+                setShowImportModal(true);
+            };
+
+            const handleImportFilesSelected = async (fileList) => {
+                const files = Array.from(fileList || []).filter(f => f.type && f.type.startsWith('image/'));
+                if (files.length === 0) return;
+                setImportError('');
+                try {
+                    const compressed = await Promise.all(files.slice(0, 8).map(compressImageForAi));
+                    setImportImages(prev => [...prev, ...compressed].slice(0, 8));
+                } catch (err) {
+                    setImportError('Nepodařilo se připravit vybrané obrázky.');
+                }
+                if (importFileInputRef.current) importFileInputRef.current.value = '';
+            };
+
+            const handleAnalyzeScreenshots = async () => {
+                if (importImages.length === 0 || importLoading) return;
+                setImportLoading(true);
+                setImportError('');
+                try {
+                    const res = await fetch('/api/parse-shifts', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            images: importImages.map(i => ({ data: i.data, mimeType: i.mimeType })),
+                            hintYear: importTargetYear,
+                            hintMonth: importTargetMonth + 1
+                        })
+                    });
+                    const payload = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        throw new Error(payload.message || `Chyba analýzy (${res.status})`);
+                    }
+
+                    const rawShifts = Array.isArray(payload.shifts) ? payload.shifts : [];
+                    if (rawShifts.length === 0) {
+                        setImportError('Na screenshotech se nepodařilo najít žádné směny s časem. Zkus nahrát ostřejší výřez.');
+                        setImportLoading(false);
+                        return;
+                    }
+
+                    // Auto-detekce nejlepšího měsíce podle dnů v týdnu (např. "5 So", "6 Ne")
+                    let bestY = payload.detectedYear || importTargetYear;
+                    let bestM = payload.detectedMonth ? (payload.detectedMonth - 1) : importTargetMonth;
+
+                    if (!payload.detectedMonth) {
+                        const withWeekday = rawShifts.filter(s => czechWeekdayToJsDay(s.weekday) !== -1);
+                        if (withWeekday.length > 0) {
+                            const candidates = [];
+                            for (let offset = -2; offset <= 3; offset++) {
+                                const dCand = new Date(importTargetYear, importTargetMonth + offset, 1);
+                                candidates.push({ y: dCand.getFullYear(), m: dCand.getMonth(), isView: offset === 0 });
+                            }
+                            const nowD = new Date();
+                            candidates.push({ y: nowD.getFullYear(), m: nowD.getMonth(), isView: false });
+
+                            let bestScore = -1;
+                            let bestCand = { y: importTargetYear, m: importTargetMonth, isView: true };
+                            candidates.forEach(c => {
+                                const daysInCand = new Date(c.y, c.m + 1, 0).getDate();
+                                let score = 0;
+                                withWeekday.forEach(s => {
+                                    if (s.day >= 1 && s.day <= daysInCand) {
+                                        const jsDay = new Date(c.y, c.m, s.day).getDay();
+                                        if (jsDay === czechWeekdayToJsDay(s.weekday)) score += 10;
+                                    }
+                                });
+                                if (c.isView) score += 1; // preference při shodě
+                                if (score > bestScore) {
+                                    bestScore = score;
+                                    bestCand = c;
+                                }
+                            });
+                            bestY = bestCand.y;
+                            bestM = bestCand.m;
+                        }
+                    }
+
+                    setImportTargetYear(bestY);
+                    setImportTargetMonth(bestM);
+
+                    const toMins = (hhmm) => {
+                        const [h, m] = hhmm.split(':').map(Number);
+                        return (h || 0) * 60 + (m || 0);
+                    };
+
+                    const rows = rawShifts.map((s, idx) => {
+                        const sMins = toMins(s.start);
+                        const eMins = toMins(s.end);
+                        let diff = eMins - sMins;
+                        if (diff < 0) diff += 1440;
+                        const autoBreak = diff > 360 ? 30 : 0;
+                        const dStr = `${bestY}-${String(bestM + 1).padStart(2, '0')}-${String(s.day).padStart(2, '0')}`;
+                        const hasConflict = Boolean(shifts[dStr]);
+                        return {
+                            id: `imp-${idx}-${s.day}-${s.start}`,
+                            day: s.day,
+                            weekday: s.weekday || '',
+                            start: s.start,
+                            end: s.end,
+                            breakMins: String(autoBreak),
+                            note: s.note || '',
+                            selected: !hasConflict // při kolizi ve výchozím stavu odškrtnuté
+                        };
+                    });
+
+                    setImportRows(rows);
+                } catch (err) {
+                    console.error('Screenshot import error:', err);
+                    setImportError(err.message || 'Nepodařilo se analyzovat screenshoty.');
+                }
+                setImportLoading(false);
+            };
+
+            const handleSaveImportedShifts = async () => {
+                if (!activePin || importSaving) return;
+                const daysInTarget = new Date(importTargetYear, importTargetMonth + 1, 0).getDate();
+                const selectedRows = importRows.filter(r => r.selected && r.day >= 1 && r.day <= daysInTarget);
+                if (selectedRows.length === 0) {
+                    showToast('Vyber alespoň jednu směnu k uložení');
+                    return;
+                }
+
+                setImportSaving(true);
+                try {
+                    const rate = parseFloat(importRate) || settings.defaultRate || 180;
+                    const batch = db.batch();
+                    const toMins = (hhmm) => {
+                        const [h, m] = String(hhmm || '').split(':').map(Number);
+                        return (isNaN(h) ? 0 : h) * 60 + (isNaN(m) ? 0 : m);
+                    };
+
+                    selectedRows.forEach(r => {
+                        const dateStr = `${importTargetYear}-${String(importTargetMonth + 1).padStart(2, '0')}-${String(r.day).padStart(2, '0')}`;
+                        const start = toMins(r.start);
+                        const end = toMins(r.end);
+                        const rawStr = `${r.start}-${r.end}`;
+                        const details = calculateShiftDetails(start, end, r.breakMins, rate, dateStr, 'work', 8);
+                        const cleanNote = (r.note || '').trim();
+                        batch.set(db.collection(`shifts_${activePin}`).doc(dateStr), {
+                            ...details,
+                            raw: rawStr,
+                            rate,
+                            contractType: importContract,
+                            note: cleanNote
+                        });
+                    });
+
+                    await batch.commit();
+                    setCurrentDate(new Date(importTargetYear, importTargetMonth, 1));
+                    setShowImportModal(false);
+                    setImportImages([]);
+                    setImportRows([]);
+                    showToast(`Naimportováno ${selectedRows.length} ${selectedRows.length === 1 ? 'směna' : (selectedRows.length < 5 ? 'směny' : 'směn')} ✓`);
+                } catch (err) {
+                    console.error('Batch import save error:', err);
+                    showToast('Chyba při hromadném ukládání směn');
+                }
+                setImportSaving(false);
             };
 
             // Univerzální výpočet měsíčních ukazatelů pro libovolný měsíc a rok
@@ -3133,6 +3372,14 @@
                         </div>
                         <div className="flex items-center gap-2">
                             <button 
+                                type="button"
+                                onClick={openScreenshotImportModal} 
+                                className={`w-10 h-10 rounded-2xl flex items-center justify-center border transition-all active:scale-90 ${showImportModal ? 'bg-indigo-600 text-white border-indigo-600 shadow-md shadow-indigo-500/25' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800/80 shadow-sm hover:text-blue-600 dark:hover:text-blue-400'}`}
+                                title="Nahrát směny ze screenshotu"
+                            >
+                                <i className="fa-solid fa-camera text-sm"></i>
+                            </button>
+                            <button 
                                 onClick={() => setActiveTab('settings')} 
                                 className={`w-10 h-10 rounded-2xl flex items-center justify-center border transition-all active:scale-90 ${activeTab === 'settings' ? 'bg-blue-600 text-white border-blue-600 shadow-md shadow-blue-500/25' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800/80 shadow-sm'}`}
                                 title="Nastavení"
@@ -3469,13 +3716,23 @@
                                         <i className="fa-regular fa-calendar-xmark text-3xl text-blue-400 dark:text-slate-400"></i>
                                     </div>
                                     <h3 className="font-black text-lg text-slate-800 dark:text-white mb-2">Zatím žádné směny</h3>
-                                    <p className="text-xs text-slate-400 leading-relaxed max-w-xs mb-6">Pro tento měsíc nemáš zapsanou žádnou směnu. Klikni na den v kalendáři a přidej ji.</p>
-                                    <button 
-                                        onClick={() => setActiveTab('calendar')} 
-                                        className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 px-7 rounded-2xl shadow-lg shadow-blue-500/25 active:scale-95 transition-all flex items-center gap-2 text-xs uppercase tracking-wider"
-                                    >
-                                        <i className="fa-solid fa-calendar-days"></i> Přejít do kalendáře
-                                    </button>
+                                    <p className="text-xs text-slate-400 leading-relaxed max-w-xs mb-6">Pro tento měsíc nemáš zapsanou žádnou směnu. Klikni na den v kalendáři nebo je nahraj ze screenshotu.</p>
+                                    <div className="flex flex-col sm:flex-row gap-2.5 w-full max-w-xs">
+                                        <button 
+                                            type="button"
+                                            onClick={openScreenshotImportModal} 
+                                            className="flex-1 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white font-bold py-3.5 px-5 rounded-2xl shadow-lg shadow-blue-500/25 active:scale-95 transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-wider"
+                                        >
+                                            <i className="fa-solid fa-camera"></i> Ze screenshotu
+                                        </button>
+                                        <button 
+                                            type="button"
+                                            onClick={() => setActiveTab('calendar')} 
+                                            className="flex-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold py-3.5 px-5 rounded-2xl active:scale-95 transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-wider border border-slate-200/80 dark:border-slate-700"
+                                        >
+                                            <i className="fa-solid fa-calendar-days"></i> Kalendář
+                                        </button>
+                                    </div>
                                 </div>
                             ) : (
                                 <div className="space-y-4">
@@ -6759,6 +7016,363 @@
                             </div>
                         </div>
                     )}
+
+                    {/* --- SCREENSHOT IMPORT MODAL (Gemini Vision AI) --- */}
+                    {showImportModal && (() => {
+                        const targetMonthLabel = new Intl.DateTimeFormat('cs-CZ', { month: 'long', year: 'numeric' }).format(new Date(importTargetYear, importTargetMonth, 1));
+                        const daysInTarget = new Date(importTargetYear, importTargetMonth + 1, 0).getDate();
+                        const rateNum = parseFloat(importRate) || settings.defaultRate || 180;
+                        const toMins = (hhmm) => {
+                            const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})$/);
+                            if (!m) return null;
+                            return Math.min(23, parseInt(m[1], 10)) * 60 + Math.min(59, parseInt(m[2], 10));
+                        };
+                        const jsWeekdayNames = ['Ne', 'Po', 'Út', 'St', 'Čt', 'Pá', 'So'];
+
+                        const enrichedRows = importRows.map(r => {
+                            const isValidDay = r.day >= 1 && r.day <= daysInTarget;
+                            const dateStr = isValidDay
+                                ? `${importTargetYear}-${String(importTargetMonth + 1).padStart(2, '0')}-${String(r.day).padStart(2, '0')}`
+                                : null;
+                            const hasConflict = Boolean(dateStr && shifts[dateStr]);
+                            const jsDay = isValidDay ? new Date(importTargetYear, importTargetMonth, r.day).getDay() : -1;
+                            const actualWeekday = jsDay >= 0 ? jsWeekdayNames[jsDay] : '';
+                            const expectedJsDay = czechWeekdayToJsDay(r.weekday);
+                            const weekdayMismatch = expectedJsDay !== -1 && jsDay !== -1 && expectedJsDay !== jsDay;
+
+                            const sM = toMins(r.start);
+                            const eM = toMins(r.end);
+                            let previewDetails = null;
+                            if (dateStr && sM !== null && eM !== null) {
+                                previewDetails = calculateShiftDetails(sM, eM, r.breakMins, rateNum, dateStr, 'work', 8);
+                            }
+                            return { ...r, dateStr, isValidDay, hasConflict, actualWeekday, weekdayMismatch, previewDetails };
+                        });
+
+                        const selectedCount = enrichedRows.filter(r => r.selected && r.isValidDay && r.previewDetails).length;
+                        const conflictCount = enrichedRows.filter(r => r.hasConflict).length;
+                        const mismatchCount = enrichedRows.filter(r => r.weekdayMismatch).length;
+
+                        return (
+                            <div 
+                                className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end justify-center sm:items-center sm:p-4 animate-fade-in overscroll-contain"
+                                onClick={(e) => { if (e.target === e.currentTarget && !importLoading && !importSaving) setShowImportModal(false); }}
+                                onTouchMove={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                                onWheel={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                            >
+                                <div 
+                                    onClick={(e) => e.stopPropagation()} 
+                                    className="bg-white dark:bg-slate-950 w-full sm:max-w-md rounded-t-[2.5rem] sm:rounded-[2.5rem] p-5 sm:p-6 shadow-2xl flex flex-col max-h-[92vh] animate-slide-up border-t border-slate-100 dark:border-slate-800 pb-safe overscroll-contain"
+                                >
+                                    <div className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mb-3 sm:hidden"></div>
+
+                                    {/* Header */}
+                                    <div className="flex justify-between items-center mb-3.5 shrink-0">
+                                        <div className="flex items-center gap-2.5">
+                                            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 to-blue-600 text-white flex items-center justify-center shadow-sm">
+                                                <i className="fa-solid fa-camera text-sm"></i>
+                                            </div>
+                                            <div>
+                                                <h3 className="font-black text-base text-slate-900 dark:text-white leading-tight">Import ze screenshotu</h3>
+                                                <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Rozpoznání rozvrhu směn pomocí AI</p>
+                                            </div>
+                                        </div>
+                                        <button 
+                                            type="button"
+                                            disabled={importLoading || importSaving}
+                                            onClick={() => setShowImportModal(false)} 
+                                            className="w-8 h-8 bg-slate-100 dark:bg-slate-800 rounded-full flex items-center justify-center text-slate-500 active:scale-90 transition-transform disabled:opacity-40"
+                                        >
+                                            <i className="fa-solid fa-xmark text-sm"></i>
+                                        </button>
+                                    </div>
+
+                                    {/* Scrollable Body */}
+                                    <div className="flex-1 overflow-y-auto pr-0.5 space-y-3.5 overscroll-contain">
+                                        <input
+                                            ref={importFileInputRef}
+                                            type="file"
+                                            accept="image/*"
+                                            multiple
+                                            className="hidden"
+                                            onChange={(e) => handleImportFilesSelected(e.target.files)}
+                                        />
+
+                                        {importRows.length === 0 ? (
+                                            /* KROK 1: Výběr a analýza screenshotů */
+                                            <div className="space-y-3.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => importFileInputRef.current && importFileInputRef.current.click()}
+                                                    className="w-full border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-blue-500 dark:hover:border-blue-500 bg-slate-50/70 dark:bg-slate-900/60 rounded-3xl p-6 text-center transition-all active:scale-[0.99] group cursor-pointer"
+                                                >
+                                                    <div className="w-12 h-12 rounded-2xl bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto mb-3 group-hover:scale-105 transition-transform">
+                                                        <i className="fa-solid fa-images text-lg"></i>
+                                                    </div>
+                                                    <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                                                        {importImages.length === 0 ? 'Vybrat screenshoty z galerie' : `Přidat další screenshot (${importImages.length}/8)`}
+                                                    </p>
+                                                    <p className="text-[10px] text-slate-400 mt-1 leading-relaxed">
+                                                        Můžeš vybrat i více screenshotů najednou (např. celý měsíc z next.mymcd.eu).
+                                                    </p>
+                                                </button>
+
+                                                {importImages.length > 0 && (
+                                                    <div className="space-y-2">
+                                                        <div className="flex items-center justify-between px-1">
+                                                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                                                Připravené obrázky ({importImages.length})
+                                                            </span>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setImportImages([])}
+                                                                className="text-[10px] font-bold text-rose-500 hover:underline"
+                                                            >
+                                                                Vymazat vše
+                                                            </button>
+                                                        </div>
+                                                        <div className="grid grid-cols-4 gap-2">
+                                                            {importImages.map((img) => (
+                                                                <div key={img.id} className="relative aspect-[9/16] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 shadow-xs">
+                                                                    <img src={img.previewUrl} alt={img.name} className="w-full h-full object-cover" />
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setImportImages(prev => prev.filter(p => p.id !== img.id))}
+                                                                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/75 text-white flex items-center justify-center text-[10px] active:scale-90"
+                                                                    >
+                                                                        <i className="fa-solid fa-xmark"></i>
+                                                                    </button>
+                                                                </div>
+                                                            ))}
+                                                        </div>
+                                                    </div>
+                                                )}
+
+                                                {importError && (
+                                                    <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 rounded-2xl p-3 flex items-start gap-2.5 text-xs text-rose-600 dark:text-rose-400 font-semibold">
+                                                        <i className="fa-solid fa-circle-exclamation mt-0.5 shrink-0"></i>
+                                                        <span>{importError}</span>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        ) : (
+                                            /* KROK 2: Náhled rozpoznaných směn před uložením */
+                                            <div className="space-y-3">
+                                                {/* Výběr cílového měsíce */}
+                                                <div className="bg-slate-50 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-2.5 flex items-center justify-between">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            const d = new Date(importTargetYear, importTargetMonth - 1, 1);
+                                                            setImportTargetYear(d.getFullYear());
+                                                            setImportTargetMonth(d.getMonth());
+                                                        }}
+                                                        className="w-8 h-8 rounded-xl bg-white dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700 flex items-center justify-center text-slate-500 active:scale-90"
+                                                    >
+                                                        <i className="fa-solid fa-chevron-left text-xs"></i>
+                                                    </button>
+                                                    <div className="text-center">
+                                                        <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">Cílový měsíc</span>
+                                                        <span className="text-xs font-black uppercase text-slate-800 dark:text-slate-100">{targetMonthLabel}</span>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            const d = new Date(importTargetYear, importTargetMonth + 1, 1);
+                                                            setImportTargetYear(d.getFullYear());
+                                                            setImportTargetMonth(d.getMonth());
+                                                        }}
+                                                        className="w-8 h-8 rounded-xl bg-white dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700 flex items-center justify-center text-slate-500 active:scale-90"
+                                                    >
+                                                        <i className="fa-solid fa-chevron-right text-xs"></i>
+                                                    </button>
+                                                </div>
+
+                                                {mismatchCount > 0 && (
+                                                    <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-2xl p-2.5 flex items-center gap-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                                        <i className="fa-solid fa-triangle-exclamation shrink-0"></i>
+                                                        <span>Pozor: u {mismatchCount} směn nesedí den v týdnu s vybraným měsícem. Zkontroluj měsíc výše.</span>
+                                                    </div>
+                                                )}
+
+                                                {/* Sazba a smlouva pro import */}
+                                                <div className="grid grid-cols-2 gap-2">
+                                                    <div className="bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-3 py-2">
+                                                        <label className="text-[9px] font-bold uppercase text-slate-400 block">Sazba (Kč/h)</label>
+                                                        <input
+                                                            type="number"
+                                                            value={importRate}
+                                                            onChange={(e) => setImportRate(e.target.value)}
+                                                            className="w-full bg-transparent font-black text-xs text-slate-800 dark:text-white outline-none mt-0.5"
+                                                        />
+                                                    </div>
+                                                    <div className="bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-3 py-2">
+                                                        <label className="text-[9px] font-bold uppercase text-slate-400 block">Smlouva</label>
+                                                        <select
+                                                            value={importContract}
+                                                            onChange={(e) => setImportContract(e.target.value)}
+                                                            className="w-full bg-transparent font-black text-xs text-slate-800 dark:text-white outline-none mt-0.5 text-left"
+                                                            style={{ textAlign: 'left', textAlignLast: 'left' }}
+                                                        >
+                                                            {Object.keys(contractLabels).map(k => <option key={k} value={k} className="bg-white dark:bg-slate-900">{k}</option>)}
+                                                        </select>
+                                                    </div>
+                                                </div>
+
+                                                {/* Rychlé akce pro výběr / kolize */}
+                                                <div className="flex items-center justify-between px-1">
+                                                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                                        Nalezeno {enrichedRows.length} směn {conflictCount > 0 ? `(${conflictCount} v kolizi)` : ''}
+                                                    </span>
+                                                    <div className="flex items-center gap-2">
+                                                        {conflictCount > 0 && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    const allConflictsSelected = enrichedRows.filter(r => r.hasConflict).every(r => r.selected);
+                                                                    setImportRows(prev => prev.map((r, idx) => enrichedRows[idx].hasConflict ? { ...r, selected: !allConflictsSelected } : r));
+                                                                }}
+                                                                className="text-[10px] font-bold text-amber-600 dark:text-amber-400 hover:underline"
+                                                            >
+                                                                {enrichedRows.filter(r => r.hasConflict).every(r => r.selected) ? 'Odškrtnout kolize' : 'Přepsat i kolize'}
+                                                            </button>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => { setImportRows([]); setImportError(''); }}
+                                                            className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline"
+                                                        >
+                                                            Zpět na obrázky
+                                                        </button>
+                                                    </div>
+                                                </div>
+
+                                                {/* Seznam rozpoznaných směn */}
+                                                <div className="space-y-2">
+                                                    {enrichedRows.map((row) => (
+                                                        <div 
+                                                            key={row.id}
+                                                            className={`p-3 rounded-2xl border transition-all ${
+                                                                !row.selected
+                                                                    ? 'bg-slate-50/50 dark:bg-slate-900/30 border-slate-200/60 dark:border-slate-800/50 opacity-65'
+                                                                    : row.hasConflict
+                                                                        ? 'bg-amber-50/60 dark:bg-amber-950/20 border-amber-300 dark:border-amber-800/70'
+                                                                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 shadow-2xs'
+                                                            }`}
+                                                        >
+                                                            <div className="flex items-center justify-between gap-2 mb-2">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setImportRows(prev => prev.map(p => p.id === row.id ? { ...p, selected: !p.selected } : p))}
+                                                                    className="flex items-center gap-2 text-left"
+                                                                >
+                                                                    <span className={`w-5 h-5 rounded-md flex items-center justify-center text-[10px] border transition-colors ${row.selected ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-transparent'}`}>
+                                                                        <i className="fa-solid fa-check"></i>
+                                                                    </span>
+                                                                    <span className="font-black text-xs text-slate-800 dark:text-slate-100">
+                                                                        {row.day}. {importTargetMonth + 1}. ({row.actualWeekday || row.weekday})
+                                                                    </span>
+                                                                </button>
+                                                                <div className="flex items-center gap-1.5">
+                                                                    {row.hasConflict && (
+                                                                        <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300">
+                                                                            {row.selected ? 'Přepíše' : 'Už existuje'}
+                                                                        </span>
+                                                                    )}
+                                                                    {row.previewDetails && (
+                                                                        <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 font-mono">
+                                                                            {formatHrs(row.previewDetails.netMinutes)} • +{Math.round(row.previewDetails.gross)} Kč
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+
+                                                            <div className="grid grid-cols-3 gap-1.5">
+                                                                <div className="bg-slate-50 dark:bg-slate-950 rounded-xl px-2 py-1.5 border border-slate-200/70 dark:border-slate-800">
+                                                                    <span className="text-[8px] font-bold uppercase text-slate-400 block">Začátek</span>
+                                                                    <input
+                                                                        type="text"
+                                                                        maxLength={5}
+                                                                        value={row.start}
+                                                                        onChange={(e) => setImportRows(prev => prev.map(p => p.id === row.id ? { ...p, start: e.target.value } : p))}
+                                                                        className="w-full bg-transparent text-xs font-black text-slate-800 dark:text-white outline-none font-mono"
+                                                                    />
+                                                                </div>
+                                                                <div className="bg-slate-50 dark:bg-slate-950 rounded-xl px-2 py-1.5 border border-slate-200/70 dark:border-slate-800">
+                                                                    <span className="text-[8px] font-bold uppercase text-slate-400 block">Konec</span>
+                                                                    <input
+                                                                        type="text"
+                                                                        maxLength={5}
+                                                                        value={row.end}
+                                                                        onChange={(e) => setImportRows(prev => prev.map(p => p.id === row.id ? { ...p, end: e.target.value } : p))}
+                                                                        className="w-full bg-transparent text-xs font-black text-slate-800 dark:text-white outline-none font-mono"
+                                                                    />
+                                                                </div>
+                                                                <div className="bg-slate-50 dark:bg-slate-950 rounded-xl px-2 py-1.5 border border-slate-200/70 dark:border-slate-800">
+                                                                    <span className="text-[8px] font-bold uppercase text-slate-400 block">Pauza (m)</span>
+                                                                    <input
+                                                                        type="number"
+                                                                        min={0}
+                                                                        max={180}
+                                                                        value={row.breakMins}
+                                                                        onChange={(e) => setImportRows(prev => prev.map(p => p.id === row.id ? { ...p, breakMins: e.target.value } : p))}
+                                                                        className="w-full bg-transparent text-xs font-black text-slate-800 dark:text-white outline-none font-mono"
+                                                                    />
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* Footer Actions */}
+                                    <div className="shrink-0 flex gap-2 mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80">
+                                        {importRows.length === 0 ? (
+                                            <button
+                                                type="button"
+                                                disabled={importImages.length === 0 || importLoading}
+                                                onClick={handleAnalyzeScreenshots}
+                                                className="flex-1 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50 text-white font-bold py-3.5 rounded-2xl shadow-lg shadow-blue-500/25 active:scale-95 transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-wider"
+                                            >
+                                                {importLoading ? (
+                                                    <>
+                                                        <i className="fa-solid fa-spinner animate-spin"></i>
+                                                        <span>Rozpoznávám směny...</span>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <i className="fa-solid fa-wand-magic-sparkles"></i>
+                                                        <span>Analyzovat screenshoty</span>
+                                                    </>
+                                                )}
+                                            </button>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                disabled={selectedCount === 0 || importSaving}
+                                                onClick={handleSaveImportedShifts}
+                                                className="flex-1 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-50 text-white font-bold py-3.5 rounded-2xl shadow-lg shadow-blue-500/25 active:scale-95 transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-wider"
+                                            >
+                                                {importSaving ? (
+                                                    <>
+                                                        <i className="fa-solid fa-spinner animate-spin"></i>
+                                                        <span>Ukládám...</span>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <i className="fa-solid fa-check"></i>
+                                                        <span>Uložit vybrané ({selectedCount})</span>
+                                                    </>
+                                                )}
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    })()}
                 </div>
             );
         };
