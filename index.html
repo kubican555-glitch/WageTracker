@@ -460,28 +460,182 @@
             return palette[Math.abs(hash) % palette.length];
         };
 
-        const compressAvatarFile = (file) => new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onerror = () => reject(new Error('Nepodařilo se načíst obrázek.'));
-            reader.onload = (e) => {
-                const img = new Image();
-                img.onerror = () => reject(new Error('Neplatný formát obrázku.'));
-                img.onload = () => {
-                    const size = 128;
-                    const canvas = document.createElement('canvas');
-                    canvas.width = size;
-                    canvas.height = size;
-                    const ctx = canvas.getContext('2d');
-                    const minSide = Math.min(img.width, img.height);
-                    const sx = (img.width - minSide) / 2;
-                    const sy = (img.height - minSide) / 2;
-                    ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-                    resolve(canvas.toDataURL('image/jpeg', 0.76));
+        const AvatarCropModal = ({ imageSrc, onCancel, onConfirm, saving }) => {
+            const CROP_SIZE = 240;
+            const [imgMeta, setImgMeta] = useState(null); // { width, height, el }
+            const [zoom, setZoom] = useState(1);
+            const [offset, setOffset] = useState({ x: 0, y: 0 });
+            const dragRef = useRef({ active: false, startX: 0, startY: 0, origX: 0, origY: 0 });
+
+            const clampOffset = (nx, ny, nextZoom, meta) => {
+                if (!meta) return { x: 0, y: 0 };
+                const baseScale = Math.max(CROP_SIZE / meta.width, CROP_SIZE / meta.height);
+                const totalScale = baseScale * nextZoom;
+                const maxX = Math.max(0, (meta.width * totalScale - CROP_SIZE) / 2);
+                const maxY = Math.max(0, (meta.height * totalScale - CROP_SIZE) / 2);
+                return {
+                    x: Math.max(-maxX, Math.min(maxX, nx)),
+                    y: Math.max(-maxY, Math.min(maxY, ny))
                 };
-                img.src = e.target.result;
             };
-            reader.readAsDataURL(file);
-        });
+
+            const handleZoomChange = (nextZoom) => {
+                const clampedZoom = Math.max(1, Math.min(3, nextZoom));
+                setZoom(clampedZoom);
+                setOffset(prev => clampOffset(prev.x, prev.y, clampedZoom, imgMeta));
+            };
+
+            const handlePointerDown = (e) => {
+                e.preventDefault();
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                dragRef.current = {
+                    active: true,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    origX: offset.x,
+                    origY: offset.y
+                };
+            };
+
+            const handlePointerMove = (e) => {
+                if (!dragRef.current.active) return;
+                const dx = e.clientX - dragRef.current.startX;
+                const dy = e.clientY - dragRef.current.startY;
+                setOffset(clampOffset(dragRef.current.origX + dx, dragRef.current.origY + dy, zoom, imgMeta));
+            };
+
+            const handlePointerUp = () => {
+                dragRef.current.active = false;
+            };
+
+            const handleSave = () => {
+                if (!imgMeta?.el) return;
+                const outSize = 128;
+                const ratio = outSize / CROP_SIZE;
+                const baseScale = Math.max(CROP_SIZE / imgMeta.width, CROP_SIZE / imgMeta.height);
+                const totalScale = baseScale * zoom;
+                const drawW = imgMeta.width * totalScale * ratio;
+                const drawH = imgMeta.height * totalScale * ratio;
+                const dx = (outSize - drawW) / 2 + offset.x * ratio;
+                const dy = (outSize - drawH) / 2 + offset.y * ratio;
+
+                const canvas = document.createElement('canvas');
+                canvas.width = outSize;
+                canvas.height = outSize;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(imgMeta.el, dx, dy, drawW, drawH);
+                onConfirm(canvas.toDataURL('image/jpeg', 0.8));
+            };
+
+            const baseScale = imgMeta ? Math.max(CROP_SIZE / imgMeta.width, CROP_SIZE / imgMeta.height) : 1;
+            const totalScale = baseScale * zoom;
+
+            return (
+                <div
+                    className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[70] flex items-end justify-center sm:items-center sm:p-4 animate-fade-in overscroll-contain"
+                    onClick={(e) => { if (e.target === e.currentTarget && !saving) onCancel(); }}
+                    onTouchMove={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                    onWheel={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="bg-white dark:bg-[#151B26] w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col items-center animate-slide-up border-t border-slate-200/80 dark:border-[#232C3B] pb-safe"
+                    >
+                        <div className="w-10 h-1 bg-slate-300 dark:bg-[#2A3447] rounded-full mx-auto mb-3 sm:hidden"></div>
+                        <div className="w-full flex items-center justify-between mb-3">
+                            <div>
+                                <h3 className="font-semibold text-base text-slate-900 dark:text-white">Upravit výřez profilovky</h3>
+                                <p className="text-[11px] text-slate-400">Posunuj prstem a přibližuj posuvníkem</p>
+                            </div>
+                            <button
+                                type="button"
+                                disabled={saving}
+                                onClick={onCancel}
+                                className="w-8 h-8 bg-slate-100 dark:bg-[#1E2636] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-90"
+                            >
+                                <i className="fa-solid fa-xmark text-sm"></i>
+                            </button>
+                        </div>
+
+                        {/* Interactive square viewport with circular mask */}
+                        <div
+                            onPointerDown={handlePointerDown}
+                            onPointerMove={handlePointerMove}
+                            onPointerUp={handlePointerUp}
+                            onPointerCancel={handlePointerUp}
+                            onWheel={(e) => {
+                                e.preventDefault();
+                                handleZoomChange(zoom - e.deltaY * 0.002);
+                            }}
+                            style={{ width: CROP_SIZE, height: CROP_SIZE }}
+                            className="relative rounded-2xl overflow-hidden bg-slate-950 touch-none select-none cursor-grab active:cursor-grabbing border border-slate-200/30 dark:border-[#2E394B]"
+                        >
+                            <img
+                                src={imageSrc}
+                                alt="Výřez profilovky"
+                                draggable={false}
+                                onLoad={(e) => {
+                                    const el = e.currentTarget;
+                                    setImgMeta({ width: el.naturalWidth || 1, height: el.naturalHeight || 1, el });
+                                    setZoom(1);
+                                    setOffset({ x: 0, y: 0 });
+                                }}
+                                style={{
+                                    width: imgMeta ? imgMeta.width * totalScale : CROP_SIZE,
+                                    height: imgMeta ? imgMeta.height * totalScale : CROP_SIZE,
+                                    left: '50%',
+                                    top: '50%',
+                                    transform: `translate(calc(-50% + ${offset.x}px), calc(-50% + ${offset.y}px))`,
+                                    maxWidth: 'none',
+                                    maxHeight: 'none'
+                                }}
+                                className="absolute pointer-events-none select-none"
+                            />
+                            {/* Circular cutout mask */}
+                            <div
+                                className="absolute inset-0 rounded-full border-2 border-white/85 pointer-events-none"
+                                style={{ boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.56)' }}
+                            ></div>
+                        </div>
+
+                        {/* Zoom slider */}
+                        <div className="w-full flex items-center gap-3 mt-4 px-1">
+                            <i className="fa-solid fa-magnifying-glass-minus text-xs text-slate-400"></i>
+                            <input
+                                type="range"
+                                min="1"
+                                max="3"
+                                step="0.02"
+                                value={zoom}
+                                onChange={(e) => handleZoomChange(parseFloat(e.target.value))}
+                                className="flex-1 accent-[#007AFF] cursor-pointer"
+                            />
+                            <i className="fa-solid fa-magnifying-glass-plus text-xs text-slate-400"></i>
+                        </div>
+
+                        <div className="w-full flex gap-2.5 mt-5">
+                            <button
+                                type="button"
+                                disabled={saving}
+                                onClick={onCancel}
+                                className="flex-1 py-3 bg-[#EEF2F6] dark:bg-[#1E2636] text-slate-700 dark:text-slate-200 font-semibold rounded-xl text-xs active:scale-[0.98]"
+                            >
+                                Zrušit
+                            </button>
+                            <button
+                                type="button"
+                                disabled={saving || !imgMeta}
+                                onClick={handleSave}
+                                className="flex-1 py-3 bg-[#007AFF] hover:bg-[#0066D6] disabled:opacity-50 text-white font-semibold rounded-xl text-xs active:scale-[0.98] flex items-center justify-center gap-1.5"
+                            >
+                                {saving ? <i className="fa-solid fa-spinner fa-spin"></i> : <i className="fa-solid fa-check"></i>}
+                                Použít výřez
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
 
         const isPeerShiftActiveNow = (dateStr, raw, nowDate) => {
             if (!dateStr || !raw || !raw.includes('-')) return false;
@@ -1366,6 +1520,8 @@
             const [editingPeerName, setEditingPeerName] = useState('');
             const avatarUploadTargetRef = useRef(null);
             const avatarFileInputRef = useRef(null);
+            const [avatarCropDraft, setAvatarCropDraft] = useState(null); // { targetPin, imageSrc }
+            const [avatarSaving, setAvatarSaving] = useState(false);
 
             const touchStartX = useRef(0);
             const touchEndX = useRef(0);
@@ -1558,7 +1714,7 @@
 
             // Zamezení scrollování stránky/pozadí při otevřeném dialogu/modalu
             useEffect(() => {
-                const isAnyModalOpen = Boolean(editingDate || selectedDaySummary || showBulkModal || showExportModal || showImportModal || showPeersModal || pendingEditorNav);
+                const isAnyModalOpen = Boolean(editingDate || selectedDaySummary || showBulkModal || showExportModal || showImportModal || showPeersModal || avatarCropDraft || pendingEditorNav);
                 if (isAnyModalOpen) {
                     document.body.classList.add('modal-open');
                 } else {
@@ -1567,7 +1723,7 @@
                 return () => {
                     document.body.classList.remove('modal-open');
                 };
-            }, [editingDate, selectedDaySummary, showBulkModal, showExportModal, showImportModal, showPeersModal, pendingEditorNav]);
+            }, [editingDate, selectedDaySummary, showBulkModal, showExportModal, showImportModal, showPeersModal, avatarCropDraft, pendingEditorNav]);
 
             // Realtime načítání seznamu profilů (kolegů)
             useEffect(() => {
@@ -1714,17 +1870,30 @@
                 }
             };
 
-            const handleAvatarFileChange = async (e) => {
+            const handleAvatarFileChange = (e) => {
                 const file = e.target.files?.[0];
                 const targetPin = avatarUploadTargetRef.current;
-                if (!file || !targetPin || !db) return;
+                if (!file || !targetPin) return;
+                const reader = new FileReader();
+                reader.onerror = () => showToast('Nepodařilo se načíst obrázek');
+                reader.onload = (ev) => {
+                    setAvatarCropDraft({ targetPin, imageSrc: ev.target.result });
+                };
+                reader.readAsDataURL(file);
+            };
+
+            const handleConfirmAvatarCrop = async (dataUrl) => {
+                if (!avatarCropDraft?.targetPin || !db) return;
+                setAvatarSaving(true);
                 try {
-                    const dataUrl = await compressAvatarFile(file);
-                    await db.collection('profiles').doc(targetPin).set({ avatar: dataUrl }, { merge: true });
+                    await db.collection('profiles').doc(avatarCropDraft.targetPin).set({ avatar: dataUrl }, { merge: true });
+                    setAvatarCropDraft(null);
                     showToast('Profilovka uložena');
                 } catch (err) {
                     console.error('Avatar upload error:', err);
                     showToast('Nepodařilo se uložit profilovku');
+                } finally {
+                    setAvatarSaving(false);
                 }
             };
 
@@ -8310,6 +8479,15 @@
                             </div>
                         );
                     })()}
+                    {/* --- AVATAR CROP MODAL (IG / FB style) --- */}
+                    {avatarCropDraft && (
+                        <AvatarCropModal
+                            imageSrc={avatarCropDraft.imageSrc}
+                            saving={avatarSaving}
+                            onCancel={() => { if (!avatarSaving) setAvatarCropDraft(null); }}
+                            onConfirm={handleConfirmAvatarCrop}
+                        />
+                    )}
                 </div>
             );
         };
