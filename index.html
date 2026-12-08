@@ -2152,10 +2152,15 @@
                 setImportLoading(true);
                 setImportError('');
                 try {
+                    const idToken = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
                     const res = await fetch('/api/parse-shifts', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: {
+                            'Content-Type': 'application/json',
+                            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
+                        },
                         body: JSON.stringify({
+                            pin: activePin,
                             images: imgsToUse.map(i => ({ data: i.data, mimeType: i.mimeType })),
                             hintYear: yHint,
                             hintMonth: mHint + 1
