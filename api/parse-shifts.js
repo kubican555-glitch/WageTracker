@@ -1,5 +1,10 @@
 const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+const GEMINI_MODELS = [
+    { id: 'gemini-4-hydrogen', thinkingLevel: 'low' },
+    { id: 'gemini-3.8-flash', thinkingLevel: 'low' },
+    { id: 'gemini-3.6-flash', thinkingLevel: 'low' },
+    { id: 'gemini-3.5-flash-lite', thinkingLevel: null }
+];
 
 const EXTRACTION_SCHEMA = {
     type: 'object',
@@ -133,30 +138,62 @@ module.exports = async function handler(req, res) {
             return;
         }
 
-        const geminiRes = await fetch(GEMINI_INTERACTIONS_URL, {
-            method: 'POST',
-            headers: {
-                'x-goog-api-key': apiKey,
-                'Content-Type': 'application/json',
-                'Api-Revision': '2026-05-20'
-            },
-            body: JSON.stringify({
-                model: GEMINI_MODEL,
+        let geminiRes = null;
+        let rawRespText = '';
+        let lastStatus = 500;
+        let lastDetail = '';
+
+        for (const candidate of GEMINI_MODELS) {
+            const reqPayload = {
+                model: candidate.id,
                 input: inputParts,
                 response_format: {
                     type: 'text',
                     mime_type: 'application/json',
                     schema: EXTRACTION_SCHEMA
                 }
-            })
-        });
+            };
+            if (candidate.thinkingLevel) {
+                reqPayload.generation_config = { thinking_level: candidate.thinkingLevel };
+            }
 
-        const rawRespText = await geminiRes.text();
-        if (!geminiRes.ok) {
-            console.error('Gemini API error:', geminiRes.status, rawRespText);
+            geminiRes = await fetch(GEMINI_INTERACTIONS_URL, {
+                method: 'POST',
+                headers: {
+                    'x-goog-api-key': apiKey,
+                    'Content-Type': 'application/json',
+                    'Api-Revision': '2026-05-20'
+                },
+                body: JSON.stringify(reqPayload)
+            });
+
+            rawRespText = await geminiRes.text();
+            if (geminiRes.ok) break;
+
+            lastStatus = geminiRes.status;
+            try {
+                const errObj = JSON.parse(rawRespText);
+                lastDetail = errObj?.error?.message || '';
+            } catch (_) {
+                lastDetail = rawRespText.slice(0, 160);
+            }
+            console.error(`Gemini model ${candidate.id} failed (${lastStatus}):`, lastDetail);
+
+            // Retry / fall back to next model on transient capacity/rate-limit errors
+            if ([404, 429, 500, 502, 503, 504].includes(lastStatus)) {
+                await new Promise((r) => setTimeout(r, 250));
+                continue;
+            }
+            break;
+        }
+
+        if (!geminiRes || !geminiRes.ok) {
+            const friendlyHint = lastStatus === 503
+                ? 'Servery Gemini jsou teď dočasně přetížené (503). Zkus to prosím za chvilku znovu.'
+                : `Gemini API vrátilo chybu (${lastStatus})${lastDetail ? `: ${lastDetail}` : '.'}`;
             res.status(502).json({
                 error: 'GEMINI_ERROR',
-                message: `Gemini API vrátilo chybu (${geminiRes.status}).`
+                message: friendlyHint
             });
             return;
         }
