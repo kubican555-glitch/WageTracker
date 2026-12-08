@@ -637,20 +637,62 @@
             );
         };
 
-        const isPeerShiftActiveNow = (dateStr, raw, nowDate) => {
-            if (!dateStr || !raw || !raw.includes('-')) return false;
+        const parseShiftRangeMs = (dateStr, raw) => {
+            if (!dateStr || !raw || !raw.includes('-')) return null;
             const [sPart, ePart] = raw.split('-');
-            if (!sPart || !ePart) return false;
+            if (!sPart || !ePart) return null;
             const [sh, sm] = sPart.split(':').map(n => parseInt(n, 10) || 0);
             const [eh, em] = ePart.split(':').map(n => parseInt(n, 10) || 0);
             const [y, m, d] = dateStr.split('-').map(Number);
-            const start = new Date(y, m - 1, d, sh, sm, 0);
-            let end = new Date(y, m - 1, d, eh, em, 0);
-            if (end <= start) end.setDate(end.getDate() + 1);
-            return nowDate >= start && nowDate <= end;
+            const start = new Date(y, m - 1, d, sh, sm, 0).getTime();
+            let endDate = new Date(y, m - 1, d, eh, em, 0);
+            if (endDate.getTime() <= start) endDate.setDate(endDate.getDate() + 1);
+            return { start, end: endDate.getTime() };
         };
 
-        const PeerAvatar = ({ name, avatar, seed, size = 'md', isOnline = false, ring = false }) => {
+        const formatTimeFromMs = (ms) => {
+            const dt = new Date(ms);
+            return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+        };
+
+        const getShiftOverlapInfo = (dateStr, peerRaw, myShiftsMap) => {
+            const peerRange = parseShiftRangeMs(dateStr, peerRaw);
+            if (!peerRange || !myShiftsMap) return null;
+            const dObj = new Date(dateStr + 'T00:00:00');
+            const prevObj = new Date(dObj); prevObj.setDate(prevObj.getDate() - 1);
+            const nextObj = new Date(dObj); nextObj.setDate(nextObj.getDate() + 1);
+            const fmt = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+            const candidateDates = [fmt(prevObj), dateStr, fmt(nextObj)];
+            let best = null;
+            candidateDates.forEach(cd => {
+                const ms = myShiftsMap[cd];
+                if (!ms || ms.type !== 'work' || !ms.raw) return;
+                const myRange = parseShiftRangeMs(cd, ms.raw);
+                if (!myRange) return;
+                const ovStart = Math.max(peerRange.start, myRange.start);
+                const ovEnd = Math.min(peerRange.end, myRange.end);
+                const ovMins = Math.round((ovEnd - ovStart) / 60000);
+                if (ovMins > 0 && (!best || ovMins > best.minutes)) {
+                    best = {
+                        minutes: ovMins,
+                        startLabel: formatTimeFromMs(ovStart),
+                        endLabel: formatTimeFromMs(ovEnd),
+                        myDate: cd,
+                        myRaw: ms.raw
+                    };
+                }
+            });
+            return best;
+        };
+
+        const isPeerShiftActiveNow = (dateStr, raw, nowDate) => {
+            const range = parseShiftRangeMs(dateStr, raw);
+            if (!range) return false;
+            const t = nowDate.getTime();
+            return t >= range.start && t <= range.end;
+        };
+
+        const PeerAvatar = ({ name, avatar, seed, size = 'md', isOnline = false, ring = false, overlapRing = false }) => {
             const sizes = {
                 xs: 'w-4 h-4 text-[7px]',
                 sm: 'w-7 h-7 text-[10px]',
@@ -665,8 +707,13 @@
             };
             const cls = sizes[size] || sizes.md;
             const dotCls = dotSizes[size] || dotSizes.md;
+            const ringCls = overlapRing
+                ? 'ring-2 ring-emerald-500 dark:ring-emerald-400 rounded-full'
+                : ring
+                    ? 'ring-1.5 ring-white dark:ring-[#151B26] rounded-full'
+                    : '';
             return (
-                <div className={`relative inline-flex shrink-0 ${ring ? 'ring-1.5 ring-white dark:ring-[#151B26] rounded-full' : ''}`}>
+                <div className={`relative inline-flex shrink-0 ${ringCls}`}>
                     {avatar ? (
                         <img
                             src={avatar}
@@ -1530,6 +1577,7 @@
             const [peersAdminMode, setPeersAdminMode] = useState(false);
             const [editingPeerPin, setEditingPeerPin] = useState(null);
             const [editingPeerName, setEditingPeerName] = useState('');
+            const [selectedPeerPin, setSelectedPeerPin] = useState(null);
             const avatarUploadTargetRef = useRef(null);
             const avatarFileInputRef = useRef(null);
             const [avatarCropDraft, setAvatarCropDraft] = useState(null); // { targetPin, imageSrc }
@@ -1877,7 +1925,7 @@
                 };
             }, [activePin, isInitializing, activeStarredKey]);
 
-            // Mapa směn kolegů podle data pro kalendář i detail dne
+            // Mapa směn kolegů podle data pro kalendář i detail dne (včetně překryvu směn)
             const peerShiftsByDate = useMemo(() => {
                 const now = new Date();
                 const profileMap = {};
@@ -1894,7 +1942,8 @@
                             name: p.name,
                             avatar: p.avatar,
                             raw: s.raw,
-                            isLiveNow: isPeerShiftActiveNow(dateStr, s.raw, now)
+                            isLiveNow: isPeerShiftActiveNow(dateStr, s.raw, now),
+                            overlap: getShiftOverlapInfo(dateStr, s.raw, shifts)
                         });
                     });
                 });
@@ -1902,7 +1951,38 @@
                     byDate[d].sort((a, b) => (a.raw || '').localeCompare(b.raw || ''));
                 });
                 return byDate;
-            }, [activeStarredPins, allProfiles, peerShifts, selectedDaySummary]);
+            }, [activeStarredPins, allProfiles, peerShifts, shifts, selectedDaySummary]);
+
+            // Statistiky společných směn za aktuálně prohlížený měsíc pro každého sledovaného kolegu
+            const peerMonthSummaryMap = useMemo(() => {
+                const monthPrefix = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-`;
+                const map = {};
+                activeStarredPins.forEach(pin => {
+                    const shiftsObj = peerShifts[pin] || {};
+                    const allInMonth = [];
+                    const sharedInMonth = [];
+                    let totalOverlapMinutes = 0;
+                    Object.entries(shiftsObj)
+                        .filter(([d]) => d.startsWith(monthPrefix))
+                        .sort(([a], [b]) => a.localeCompare(b))
+                        .forEach(([dateStr, s]) => {
+                            const overlap = getShiftOverlapInfo(dateStr, s.raw, shifts);
+                            const entry = { dateStr, raw: s.raw, overlap };
+                            allInMonth.push(entry);
+                            if (overlap) {
+                                sharedInMonth.push(entry);
+                                totalOverlapMinutes += overlap.minutes;
+                            }
+                        });
+                    map[pin] = {
+                        allInMonth,
+                        sharedInMonth,
+                        sharedCount: sharedInMonth.length,
+                        totalOverlapMinutes
+                    };
+                });
+                return map;
+            }, [activeStarredPins, peerShifts, shifts, currentDate]);
 
             const peerLiveStatus = useMemo(() => {
                 const now = new Date();
@@ -4395,6 +4475,7 @@
                                                                     seed={p.pin}
                                                                     size="xs"
                                                                     ring
+                                                                    overlapRing={Boolean(p.overlap)}
                                                                 />
                                                             ))}
                                                             {dayPeers.length > 3 && (
@@ -7450,12 +7531,16 @@
                                                     {dayPeers.map(p => (
                                                         <div key={p.pin} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
                                                             <div className="flex items-center gap-2.5 min-w-0">
-                                                                <PeerAvatar name={p.name} avatar={p.avatar} seed={p.pin} size="sm" isOnline={p.isLiveNow} />
+                                                                <PeerAvatar name={p.name} avatar={p.avatar} seed={p.pin} size="sm" isOnline={p.isLiveNow} overlapRing={Boolean(p.overlap)} />
                                                                 <div className="min-w-0">
                                                                     <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">{p.name}</p>
-                                                                    {p.isLiveNow && (
+                                                                    {p.overlap ? (
+                                                                        <p className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                                                            Spolu {p.overlap.startLabel}–{p.overlap.endLabel} · {formatHrs(p.overlap.minutes)}
+                                                                        </p>
+                                                                    ) : p.isLiveNow ? (
                                                                         <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">Právě v práci</span>
-                                                                    )}
+                                                                    ) : null}
                                                                 </div>
                                                             </div>
                                                             <span className="text-xs font-semibold text-[#007AFF] dark:text-[#0A84FF] bg-[#007AFF]/10 dark:bg-[#0A84FF]/15 px-2.5 py-1 rounded-lg tabular-nums shrink-0">
@@ -8251,6 +8336,11 @@
                     {/* --- COLLEAGUES / PEERS MODAL (Clean iOS Bottom Sheet) --- */}
                     {showPeersModal && (() => {
                         const q = peersSearch.trim().toLowerCase();
+                        const selectedPeer = selectedPeerPin ? allProfiles.find(p => p.pin === selectedPeerPin) : null;
+                        const selectedPeerStats = selectedPeerPin ? (peerMonthSummaryMap[selectedPeerPin] || { allInMonth: [], sharedInMonth: [], sharedCount: 0, totalOverlapMinutes: 0 }) : null;
+                        const selectedPeerLive = selectedPeerPin ? peerLiveStatus[selectedPeerPin] : null;
+                        const monthLabel = new Intl.DateTimeFormat('cs-CZ', { month: 'long', year: 'numeric' }).format(currentDate);
+
                         const visibleList = allProfiles
                             .filter(p => {
                                 if (!peersAdminMode) {
@@ -8270,7 +8360,7 @@
                         return (
                             <div 
                                 className="fixed inset-0 bg-black/40 backdrop-blur-xs z-[60] flex items-end justify-center sm:items-center sm:p-4 animate-fade-in overscroll-contain"
-                                onClick={(e) => { if (e.target === e.currentTarget) { setShowPeersModal(false); setEditingPeerPin(null); } }}
+                                onClick={(e) => { if (e.target === e.currentTarget) { setShowPeersModal(false); setEditingPeerPin(null); setSelectedPeerPin(null); } }}
                                 onTouchMove={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
                                 onWheel={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
                             >
@@ -8280,6 +8370,148 @@
                                 >
                                     <div className="w-10 h-1 bg-slate-300 dark:bg-[#2A3447] rounded-full mx-auto mb-3 sm:hidden"></div>
 
+                                    {selectedPeer ? (
+                                        /* --- SUB-VIEW: PEER DETAIL & SHARED SHIFTS --- */
+                                        <>
+                                            <div className="flex items-center justify-between gap-2 mb-4 shrink-0">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSelectedPeerPin(null)}
+                                                    className="flex items-center gap-1.5 text-xs font-semibold text-[#007AFF] dark:text-[#0A84FF] px-2 py-1.5 -ml-2 rounded-lg active:scale-95 transition-all"
+                                                >
+                                                    <i className="fa-solid fa-chevron-left text-[11px]"></i>
+                                                    <span>Kolegové</span>
+                                                </button>
+                                                <button 
+                                                    type="button"
+                                                    onClick={() => { setShowPeersModal(false); setEditingPeerPin(null); setSelectedPeerPin(null); }} 
+                                                    className="w-8 h-8 bg-slate-100 dark:bg-[#1E2636] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-90 transition-transform"
+                                                >
+                                                    <i className="fa-solid fa-xmark text-sm"></i>
+                                                </button>
+                                            </div>
+
+                                            <div className="flex items-center gap-3.5 mb-4 shrink-0">
+                                                <PeerAvatar
+                                                    name={selectedPeer.name}
+                                                    avatar={selectedPeer.avatar}
+                                                    seed={selectedPeer.pin}
+                                                    size="lg"
+                                                    isOnline={Boolean(selectedPeerLive?.isLiveNow)}
+                                                />
+                                                <div className="min-w-0 flex-1">
+                                                    <h3 className="font-bold text-lg text-slate-900 dark:text-white truncate">{selectedPeer.name}</h3>
+                                                    {selectedPeerLive?.isLiveNow ? (
+                                                        <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                                            Právě v práci · {selectedPeerLive.todayRaw}
+                                                        </p>
+                                                    ) : selectedPeerLive?.todayRaw ? (
+                                                        <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                                            Dnes {selectedPeerLive.todayRaw}
+                                                        </p>
+                                                    ) : (
+                                                        <p className="text-xs text-slate-400 capitalize">{monthLabel}</p>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            {/* Stats Summary Card */}
+                                            <div className="grid grid-cols-2 gap-2.5 mb-4 shrink-0 tabular-nums">
+                                                <div className="bg-[#EEF2F6] dark:bg-[#1E2636] rounded-2xl p-3.5 border border-slate-200/60 dark:border-[#2E394B]">
+                                                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">Společné směny</span>
+                                                    <span className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-0.5 block">
+                                                        {selectedPeerStats.sharedCount}×
+                                                    </span>
+                                                </div>
+                                                <div className="bg-[#EEF2F6] dark:bg-[#1E2636] rounded-2xl p-3.5 border border-slate-200/60 dark:border-[#2E394B]">
+                                                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">Čas spolu v práci</span>
+                                                    <span className="text-xl font-bold text-[#007AFF] dark:text-[#0A84FF] mt-0.5 block">
+                                                        {formatHrs(selectedPeerStats.totalOverlapMinutes)}
+                                                    </span>
+                                                </div>
+                                            </div>
+
+                                            <div className="flex-1 overflow-y-auto space-y-3 pr-0.5 overscroll-contain">
+                                                {/* Shared shifts section */}
+                                                <div>
+                                                    <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-1 mb-1.5">
+                                                        Společné směny ({monthLabel})
+                                                    </h4>
+                                                    {selectedPeerStats.sharedInMonth.length === 0 ? (
+                                                        <div className="bg-[#F6F8FB] dark:bg-[#10151F] rounded-2xl border border-slate-200/70 dark:border-[#232C3B] p-4 text-center text-xs text-slate-400">
+                                                            Tento měsíc nemáte žádné překrývající se směny.
+                                                        </div>
+                                                    ) : (
+                                                        <div className="bg-[#F6F8FB] dark:bg-[#10151F] rounded-2xl border border-slate-200/70 dark:border-[#232C3B] divide-y divide-slate-200/60 dark:divide-[#232C3B]">
+                                                            {selectedPeerStats.sharedInMonth.map(item => {
+                                                                const dt = new Date(item.dateStr + 'T00:00:00');
+                                                                const dayLabel = new Intl.DateTimeFormat('cs-CZ', { weekday: 'short', day: 'numeric', month: 'numeric' }).format(dt);
+                                                                return (
+                                                                    <button
+                                                                        key={item.dateStr}
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            setShowPeersModal(false);
+                                                                            setSelectedPeerPin(null);
+                                                                            setSelectedDaySummary(item.dateStr);
+                                                                        }}
+                                                                        className="w-full p-3 flex items-center justify-between gap-2 text-left hover:bg-white/70 dark:hover:bg-[#1E2636]/50 transition-colors"
+                                                                    >
+                                                                        <div className="min-w-0">
+                                                                            <p className="text-xs font-semibold text-slate-900 dark:text-white capitalize">{dayLabel}</p>
+                                                                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                                                                                Ty: {item.overlap.myRaw} · {selectedPeer.name.split(' ')[0]}: {item.raw}
+                                                                            </p>
+                                                                        </div>
+                                                                        <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg tabular-nums shrink-0">
+                                                                            {formatHrs(item.overlap.minutes)}
+                                                                        </span>
+                                                                    </button>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                {/* All shifts of peer in month */}
+                                                {selectedPeerStats.allInMonth.length > 0 && (
+                                                    <div>
+                                                        <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-1 mb-1.5">
+                                                            Všechny směny kolegy ({selectedPeerStats.allInMonth.length})
+                                                        </h4>
+                                                        <div className="bg-[#F6F8FB] dark:bg-[#10151F] rounded-2xl border border-slate-200/70 dark:border-[#232C3B] divide-y divide-slate-200/60 dark:divide-[#232C3B]">
+                                                            {selectedPeerStats.allInMonth.map(item => {
+                                                                const dt = new Date(item.dateStr + 'T00:00:00');
+                                                                const dayLabel = new Intl.DateTimeFormat('cs-CZ', { weekday: 'short', day: 'numeric', month: 'numeric' }).format(dt);
+                                                                return (
+                                                                    <button
+                                                                        key={item.dateStr}
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            setShowPeersModal(false);
+                                                                            setSelectedPeerPin(null);
+                                                                            setSelectedDaySummary(item.dateStr);
+                                                                        }}
+                                                                        className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-white/70 dark:hover:bg-[#1E2636]/50 transition-colors"
+                                                                    >
+                                                                        <span className="text-xs font-medium text-slate-800 dark:text-slate-200 capitalize">{dayLabel}</span>
+                                                                        <div className="flex items-center gap-2">
+                                                                            {item.overlap && (
+                                                                                <span className="w-2 h-2 rounded-full bg-emerald-500" title="Společná směna"></span>
+                                                                            )}
+                                                                            <span className="text-xs font-semibold text-[#007AFF] dark:text-[#0A84FF] tabular-nums">{item.raw}</span>
+                                                                        </div>
+                                                                    </button>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </>
+                                    ) : (
+                                        /* --- MAIN LIST VIEW --- */
+                                        <>
                                     {/* Header */}
                                     <div className="flex items-center justify-between gap-2 mb-3.5 shrink-0">
                                         <div className="flex items-center gap-2.5 min-w-0">
@@ -8289,7 +8521,7 @@
                                             <div className="min-w-0">
                                                 <h3 className="font-semibold text-base text-slate-900 dark:text-white leading-tight">Kolegové</h3>
                                                 <p className="text-[11px] text-slate-400 font-medium">
-                                                    {activeStarredPins.length > 0 ? `Sleduješ ${activeStarredPins.length} ${activeStarredPins.length === 1 ? 'kolegu' : activeStarredPins.length < 5 ? 'kolegy' : 'kolegů'}` : 'Vyber si hvězdičkou, koho chceš vidět v kalendáři'}
+                                                    {activeStarredPins.length > 0 ? `Sleduješ ${activeStarredPins.length} ${activeStarredPins.length === 1 ? 'kolegu' : activeStarredPins.length < 5 ? 'kolegy' : 'kolegů'} · klepni na jméno pro rozpis` : 'Vyber si hvězdičkou, koho chceš vidět v kalendáři'}
                                                 </p>
                                             </div>
                                         </div>
@@ -8311,7 +8543,7 @@
                                             )}
                                             <button 
                                                 type="button"
-                                                onClick={() => { setShowPeersModal(false); setEditingPeerPin(null); }} 
+                                                onClick={() => { setShowPeersModal(false); setEditingPeerPin(null); setSelectedPeerPin(null); }} 
                                                 className="w-8 h-8 bg-slate-100 dark:bg-[#1E2636] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-90 transition-transform"
                                             >
                                                 <i className="fa-solid fa-xmark text-sm"></i>
@@ -8358,12 +8590,16 @@
                                                 const isStarred = starredPeers.includes(p.pin);
                                                 const canFollow = !isMe && p.shareShifts !== false;
                                                 const status = peerLiveStatus[p.pin];
+                                                const monthStats = peerMonthSummaryMap[p.pin];
                                                 const isEditingThis = editingPeerPin === p.pin;
 
                                                 return (
                                                     <div key={p.pin} className="bg-[#F6F8FB] dark:bg-[#10151F] rounded-2xl border border-slate-200/70 dark:border-[#232C3B] p-3 transition-all">
                                                         <div className="flex items-center justify-between gap-2.5">
-                                                            <div className="flex items-center gap-3 min-w-0">
+                                                            <div
+                                                                onClick={() => { if (isStarred && canFollow) setSelectedPeerPin(p.pin); }}
+                                                                className={`flex items-center gap-3 min-w-0 flex-1 ${isStarred && canFollow ? 'cursor-pointer' : ''}`}
+                                                            >
                                                                 <PeerAvatar
                                                                     name={p.name}
                                                                     avatar={p.avatar}
@@ -8372,10 +8608,15 @@
                                                                     isOnline={Boolean(isStarred && status?.isLiveNow)}
                                                                 />
                                                                 <div className="min-w-0">
-                                                                    <div className="flex items-center gap-1.5">
+                                                                    <div className="flex items-center gap-1.5 flex-wrap">
                                                                         <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{p.name}</p>
                                                                         {isMe && (
                                                                             <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#007AFF]/10 text-[#007AFF] dark:text-[#0A84FF]">Ty</span>
+                                                                        )}
+                                                                        {isStarred && canFollow && monthStats?.sharedCount > 0 && (
+                                                                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                                                                {monthStats.sharedCount} společné
+                                                                            </span>
                                                                         )}
                                                                         {peersAdminMode && p.hiddenFromDirectory && (
                                                                             <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-[#2A3447] text-slate-500 dark:text-slate-300">Skrytý</span>
@@ -8395,7 +8636,7 @@
                                                                         </p>
                                                                     ) : (
                                                                         <p className="text-[11px] text-slate-400">
-                                                                            {isStarred ? 'Sledováno v kalendáři' : 'Klepni na hvězdičku pro sledování'}
+                                                                            {isStarred ? 'Klepni pro detail společných směn' : 'Klepni na hvězdičku pro sledování'}
                                                                         </p>
                                                                     )}
                                                                 </div>
@@ -8503,6 +8744,8 @@
                                             })
                                         )}
                                     </div>
+                                        </>
+                                    )}
                                 </div>
                             </div>
                         );
