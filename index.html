@@ -429,6 +429,111 @@
             return { dpp: 12000, dppLabel: 'od 12 000 Kč', dpc: 4500, dpcLabel: 'od 4 500 Kč' };
         };
 
+        // --- Colleagues / Avatar & Live Status Helpers ---
+        const getProfileFullName = (p) => {
+            if (!p) return 'Uživatel';
+            const combined = [p.firstName, p.lastName].filter(Boolean).join(' ').trim();
+            return combined || p.name || 'Uživatel';
+        };
+
+        const getInitials = (name) => {
+            const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+            if (parts.length === 0) return '?';
+            if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+            return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+        };
+
+        const getAvatarColor = (seed) => {
+            const palette = [
+                'bg-[#007AFF] text-white',
+                'bg-emerald-500 text-white',
+                'bg-indigo-500 text-white',
+                'bg-amber-500 text-white',
+                'bg-rose-500 text-white',
+                'bg-cyan-600 text-white',
+                'bg-violet-500 text-white',
+                'bg-teal-600 text-white'
+            ];
+            let hash = 0;
+            const str = String(seed || 'x');
+            for (let i = 0; i < str.length; i++) hash = ((hash << 5) - hash) + str.charCodeAt(i);
+            return palette[Math.abs(hash) % palette.length];
+        };
+
+        const compressAvatarFile = (file) => new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onerror = () => reject(new Error('Nepodařilo se načíst obrázek.'));
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onerror = () => reject(new Error('Neplatný formát obrázku.'));
+                img.onload = () => {
+                    const size = 128;
+                    const canvas = document.createElement('canvas');
+                    canvas.width = size;
+                    canvas.height = size;
+                    const ctx = canvas.getContext('2d');
+                    const minSide = Math.min(img.width, img.height);
+                    const sx = (img.width - minSide) / 2;
+                    const sy = (img.height - minSide) / 2;
+                    ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+                    resolve(canvas.toDataURL('image/jpeg', 0.76));
+                };
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        const isPeerShiftActiveNow = (dateStr, raw, nowDate) => {
+            if (!dateStr || !raw || !raw.includes('-')) return false;
+            const [sPart, ePart] = raw.split('-');
+            if (!sPart || !ePart) return false;
+            const [sh, sm] = sPart.split(':').map(n => parseInt(n, 10) || 0);
+            const [eh, em] = ePart.split(':').map(n => parseInt(n, 10) || 0);
+            const [y, m, d] = dateStr.split('-').map(Number);
+            const start = new Date(y, m - 1, d, sh, sm, 0);
+            let end = new Date(y, m - 1, d, eh, em, 0);
+            if (end <= start) end.setDate(end.getDate() + 1);
+            return nowDate >= start && nowDate <= end;
+        };
+
+        const PeerAvatar = ({ name, avatar, seed, size = 'md', isOnline = false, ring = false }) => {
+            const sizes = {
+                xs: 'w-4 h-4 text-[7px]',
+                sm: 'w-7 h-7 text-[10px]',
+                md: 'w-9 h-9 text-xs',
+                lg: 'w-12 h-12 text-sm'
+            };
+            const dotSizes = {
+                xs: 'w-1.5 h-1.5 border',
+                sm: 'w-2 h-2 border',
+                md: 'w-2.5 h-2.5 border-2',
+                lg: 'w-3 h-3 border-2'
+            };
+            const cls = sizes[size] || sizes.md;
+            const dotCls = dotSizes[size] || dotSizes.md;
+            return (
+                <div className={`relative inline-flex shrink-0 ${ring ? 'ring-1.5 ring-white dark:ring-[#151B26] rounded-full' : ''}`}>
+                    {avatar ? (
+                        <img
+                            src={avatar}
+                            alt={name || 'Profil'}
+                            className={`${cls} rounded-full object-cover bg-slate-200 dark:bg-[#2A3447]`}
+                        />
+                    ) : (
+                        <div className={`${cls} rounded-full flex items-center justify-center font-bold select-none ${getAvatarColor(seed || name)}`}>
+                            {getInitials(name)}
+                        </div>
+                    )}
+                    {isOnline && (
+                        <span
+                            className={`absolute -bottom-0.5 -right-0.5 ${dotCls} rounded-full bg-emerald-500 border-white dark:border-[#151B26]`}
+                            title="Právě v práci"
+                        ></span>
+                    )}
+                </div>
+            );
+        };
+
         const hasSocialHealthInsurance = (contractType, gross, targetYear) => {
             if (contractType === 'HPP') return true;
             const limits = getContractLimits(targetYear);
@@ -1251,6 +1356,17 @@
             const [statsHeatmapView, setStatsHeatmapView] = useState('month'); // 'month' | 'year'
             const [statsSelectedDay, setStatsSelectedDay] = useState(null);
 
+            // Colleagues / Peers state
+            const [allProfiles, setAllProfiles] = useState([]);
+            const [peerShifts, setPeerShifts] = useState({});
+            const [showPeersModal, setShowPeersModal] = useState(false);
+            const [peersSearch, setPeersSearch] = useState('');
+            const [peersAdminMode, setPeersAdminMode] = useState(false);
+            const [editingPeerPin, setEditingPeerPin] = useState(null);
+            const [editingPeerName, setEditingPeerName] = useState('');
+            const avatarUploadTargetRef = useRef(null);
+            const avatarFileInputRef = useRef(null);
+
             const touchStartX = useRef(0);
             const touchEndX = useRef(0);
             const touchStartY = useRef(0);
@@ -1442,7 +1558,7 @@
 
             // Zamezení scrollování stránky/pozadí při otevřeném dialogu/modalu
             useEffect(() => {
-                const isAnyModalOpen = Boolean(editingDate || selectedDaySummary || showBulkModal || showExportModal || showImportModal || pendingEditorNav);
+                const isAnyModalOpen = Boolean(editingDate || selectedDaySummary || showBulkModal || showExportModal || showImportModal || showPeersModal || pendingEditorNav);
                 if (isAnyModalOpen) {
                     document.body.classList.add('modal-open');
                 } else {
@@ -1451,7 +1567,197 @@
                 return () => {
                     document.body.classList.remove('modal-open');
                 };
-            }, [editingDate, selectedDaySummary, showBulkModal, showExportModal, showImportModal, pendingEditorNav]);
+            }, [editingDate, selectedDaySummary, showBulkModal, showExportModal, showImportModal, showPeersModal, pendingEditorNav]);
+
+            // Realtime načítání seznamu profilů (kolegů)
+            useEffect(() => {
+                if (!db || !activePin || isInitializing) return;
+                const unsub = db.collection('profiles').onSnapshot(snap => {
+                    const list = [];
+                    snap.forEach(d => {
+                        const data = d.data() || {};
+                        list.push({
+                            pin: d.id,
+                            firstName: data.firstName || '',
+                            lastName: data.lastName || '',
+                            name: getProfileFullName(data),
+                            avatar: data.avatar || '',
+                            shareShifts: data.shareShifts !== false,
+                            hiddenFromDirectory: Boolean(data.hiddenFromDirectory),
+                            isAdmin: Boolean(data.isAdmin)
+                        });
+                    });
+                    setAllProfiles(list);
+                    const me = list.find(p => p.pin === activePin);
+                    if (me && me.name) setProfileName(me.name);
+                }, err => {
+                    console.error('Profiles listener error:', err);
+                });
+                return () => unsub();
+            }, [activePin, isInitializing]);
+
+            const myProfile = useMemo(() => allProfiles.find(p => p.pin === activePin) || null, [allProfiles, activePin]);
+            const isAdmin = useMemo(() => {
+                if (myProfile?.isAdmin) return true;
+                const normalized = String(myProfile?.name || profileName || '').trim().toLowerCase();
+                return normalized === 'jakub špičák' || normalized === 'jakub spicak';
+            }, [myProfile, profileName]);
+
+            const starredPeers = useMemo(() => Array.isArray(settings.starredPeers) ? settings.starredPeers : [], [settings.starredPeers]);
+
+            const activeStarredPins = useMemo(() => {
+                const profileMap = {};
+                allProfiles.forEach(p => { profileMap[p.pin] = p; });
+                return starredPeers.filter(pin => {
+                    if (!pin || pin === activePin) return false;
+                    const p = profileMap[pin];
+                    return p && p.shareShifts !== false && !p.hiddenFromDirectory;
+                });
+            }, [starredPeers, allProfiles, activePin]);
+
+            const activeStarredKey = activeStarredPins.join(',');
+
+            // Realtime načítání pracovních směn (pouze časy) pro sledované kolegy
+            useEffect(() => {
+                if (!db || !activePin || isInitializing) return;
+                if (activeStarredPins.length === 0) {
+                    setPeerShifts({});
+                    return;
+                }
+                const unsubs = [];
+                activeStarredPins.forEach(peerPin => {
+                    const unsub = db.collection(`shifts_${peerPin}`).onSnapshot(snap => {
+                        const safeShifts = {};
+                        snap.forEach(d => {
+                            const data = d.data();
+                            if (data && data.type === 'work' && data.raw) {
+                                safeShifts[d.id] = { raw: data.raw };
+                            }
+                        });
+                        setPeerShifts(prev => ({ ...prev, [peerPin]: safeShifts }));
+                    }, err => {
+                        console.error(`Peer shifts listener error (${peerPin}):`, err);
+                    });
+                    unsubs.push(unsub);
+                });
+                return () => {
+                    unsubs.forEach(fn => fn());
+                };
+            }, [activePin, isInitializing, activeStarredKey]);
+
+            // Mapa směn kolegů podle data pro kalendář i detail dne
+            const peerShiftsByDate = useMemo(() => {
+                const now = new Date();
+                const profileMap = {};
+                allProfiles.forEach(p => { profileMap[p.pin] = p; });
+                const byDate = {};
+                activeStarredPins.forEach(pin => {
+                    const p = profileMap[pin];
+                    const shiftsObj = peerShifts[pin];
+                    if (!p || !shiftsObj) return;
+                    Object.entries(shiftsObj).forEach(([dateStr, s]) => {
+                        if (!byDate[dateStr]) byDate[dateStr] = [];
+                        byDate[dateStr].push({
+                            pin,
+                            name: p.name,
+                            avatar: p.avatar,
+                            raw: s.raw,
+                            isLiveNow: isPeerShiftActiveNow(dateStr, s.raw, now)
+                        });
+                    });
+                });
+                Object.keys(byDate).forEach(d => {
+                    byDate[d].sort((a, b) => (a.raw || '').localeCompare(b.raw || ''));
+                });
+                return byDate;
+            }, [activeStarredPins, allProfiles, peerShifts, selectedDaySummary]);
+
+            const peerLiveStatus = useMemo(() => {
+                const now = new Date();
+                const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                const yest = new Date(now);
+                yest.setDate(yest.getDate() - 1);
+                const yestKey = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, '0')}-${String(yest.getDate()).padStart(2, '0')}`;
+                const map = {};
+                activeStarredPins.forEach(pin => {
+                    const shiftsObj = peerShifts[pin] || {};
+                    const todayShift = shiftsObj[todayKey];
+                    const yestShift = shiftsObj[yestKey];
+                    const liveToday = todayShift && isPeerShiftActiveNow(todayKey, todayShift.raw, now);
+                    const liveYest = yestShift && isPeerShiftActiveNow(yestKey, yestShift.raw, now);
+                    map[pin] = {
+                        isLiveNow: Boolean(liveToday || liveYest),
+                        todayRaw: todayShift ? todayShift.raw : (liveYest ? yestShift.raw : '')
+                    };
+                });
+                return map;
+            }, [activeStarredPins, peerShifts, showPeersModal]);
+
+            const toggleStarPeer = (peerPin) => {
+                if (!peerPin || peerPin === activePin) return;
+                const exists = starredPeers.includes(peerPin);
+                const nextStarred = exists
+                    ? starredPeers.filter(p => p !== peerPin)
+                    : [...starredPeers, peerPin];
+                saveSettings({ ...settings, starredPeers: nextStarred });
+                const target = allProfiles.find(p => p.pin === peerPin);
+                if (target) {
+                    showToast(exists ? `Odebráno sledování: ${target.name}` : `Sleduješ směny: ${target.name}`);
+                }
+            };
+
+            const triggerAvatarUpload = (targetPin) => {
+                avatarUploadTargetRef.current = targetPin;
+                if (avatarFileInputRef.current) {
+                    avatarFileInputRef.current.value = '';
+                    avatarFileInputRef.current.click();
+                }
+            };
+
+            const handleAvatarFileChange = async (e) => {
+                const file = e.target.files?.[0];
+                const targetPin = avatarUploadTargetRef.current;
+                if (!file || !targetPin || !db) return;
+                try {
+                    const dataUrl = await compressAvatarFile(file);
+                    await db.collection('profiles').doc(targetPin).set({ avatar: dataUrl }, { merge: true });
+                    showToast('Profilovka uložena');
+                } catch (err) {
+                    console.error('Avatar upload error:', err);
+                    showToast('Nepodařilo se uložit profilovku');
+                }
+            };
+
+            const handleRemoveAvatar = async (targetPin) => {
+                if (!targetPin || !db) return;
+                try {
+                    await db.collection('profiles').doc(targetPin).set({ avatar: '' }, { merge: true });
+                    showToast('Profilovka odstraněna');
+                } catch (err) {
+                    showToast('Chyba při mazání profilovky');
+                }
+            };
+
+            const handleToggleMyShareShifts = async () => {
+                if (!activePin || !db) return;
+                const next = !(myProfile?.shareShifts !== false);
+                try {
+                    await db.collection('profiles').doc(activePin).set({ shareShifts: next }, { merge: true });
+                    showToast(next ? 'Sdílení směn zapnuto' : 'Sdílení směn vypnuto');
+                } catch (err) {
+                    showToast('Chyba při ukládání soukromí');
+                }
+            };
+
+            const handleAdminUpdateProfile = async (targetPin, updates) => {
+                if (!isAdmin || !targetPin || !db) return;
+                try {
+                    await db.collection('profiles').doc(targetPin).set(updates, { merge: true });
+                    showToast('Profil upraven');
+                } catch (err) {
+                    showToast('Chyba při úpravě profilu');
+                }
+            };
 
             const saveSettings = async (newSettings) => {
                 setSettings(newSettings);
@@ -3574,6 +3880,13 @@
             return (
                 <div className="max-w-md mx-auto min-h-screen px-4 pt-[max(1rem,calc(env(safe-area-inset-top)+0.5rem))] pb-24 overflow-x-hidden">
                     <Toast message={toastMessage} />
+                    <input
+                        ref={avatarFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={handleAvatarFileChange}
+                    />
 
                     {/* Global Drag & Drop Overlay */}
                     {isGlobalDragging && (
@@ -3609,6 +3922,19 @@
                             </button>
                         </div>
                         <div className="flex items-center gap-2">
+                            <button 
+                                type="button"
+                                onClick={() => setShowPeersModal(true)} 
+                                className={`relative w-9 h-9 rounded-full flex items-center justify-center border transition-all active:scale-90 ${showPeersModal ? 'bg-[#007AFF] text-white border-[#007AFF]' : 'bg-white dark:bg-[#151B26] text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-[#232C3B] hover:text-[#007AFF] dark:hover:text-[#0A84FF]'}`}
+                                title="Kolegové a sdílení směn"
+                            >
+                                <i className="fa-solid fa-users text-sm"></i>
+                                {activeStarredPins.length > 0 && !showPeersModal && (
+                                    <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-slate-900 text-[9px] font-bold flex items-center justify-center tabular-nums shadow-xs">
+                                        {activeStarredPins.length}
+                                    </span>
+                                )}
+                            </button>
                             <button 
                                 type="button"
                                 onClick={openScreenshotImportModal} 
@@ -3744,9 +4070,10 @@
                                             ? 'animate-shift-add ring-2 ring-[#007AFF] dark:ring-[#0A84FF] bg-blue-50 dark:bg-blue-950/50 rounded-xl shadow-md z-30' 
                                             : '';
                                         
+                                        const dayPeers = peerShiftsByDate[ds] || [];
                                         const handleCellClick = () => {
                                             if (swipeDistance.current > 12) return;
-                                            if (s) {
+                                            if (s || dayPeers.length > 0) {
                                                 setSelectedDaySummary(ds);
                                             } else {
                                                 openEditor(ds);
@@ -3782,7 +4109,7 @@
                                             <div 
                                                 key={ds} 
                                                 onClick={handleCellClick} 
-                                                className={`h-[4.15rem] flex flex-col justify-between p-1.5 cursor-pointer active:scale-95 transition-all duration-150 relative ${cellBg} ${todayRing} ${savedAnimClass} hover:opacity-90`}
+                                                className={`h-[4.65rem] flex flex-col justify-between p-1.5 cursor-pointer active:scale-95 transition-all duration-150 relative ${cellBg} ${todayRing} ${savedAnimClass} hover:opacity-90`}
                                             >
                                                 {/* Pop-in Checkmark Burst on Save */}
                                                 {isRecentlySaved && (
@@ -3810,8 +4137,8 @@
                                                     </div>
                                                 </div>
 
-                                                {/* Bottom row: Clean Hours without pill border */}
-                                                <div className="w-full text-center pb-0.5">
+                                                {/* Bottom row: Clean Hours + Colleague Avatars */}
+                                                <div className="w-full flex flex-col items-center gap-0.5 pb-0.5">
                                                     {s ? (
                                                         <span className={`block text-[11px] font-semibold leading-none truncate tabular-nums ${
                                                             isRecentlySaved ? 'animate-pill-pop ' : ''
@@ -3826,17 +4153,35 @@
                                                         </span>
                                                     ) : hol ? (
                                                         <span className="block text-[9px] font-semibold text-rose-500 dark:text-rose-400 leading-none truncate">Svátek</span>
-                                                    ) : isToday ? (
+                                                    ) : isToday && dayPeers.length === 0 ? (
                                                         <span className="block text-[9px] font-semibold text-[#007AFF] dark:text-[#0A84FF] leading-none">Dnes</span>
-                                                    ) : (
-                                                        <span className="block h-3"></span>
+                                                    ) : null}
+
+                                                    {dayPeers.length > 0 && (
+                                                        <div className="flex items-center justify-center -space-x-1 pt-0.5">
+                                                            {dayPeers.slice(0, 3).map(p => (
+                                                                <PeerAvatar
+                                                                    key={p.pin}
+                                                                    name={p.name}
+                                                                    avatar={p.avatar}
+                                                                    seed={p.pin}
+                                                                    size="xs"
+                                                                    ring
+                                                                />
+                                                            ))}
+                                                            {dayPeers.length > 3 && (
+                                                                <span className="w-4 h-4 rounded-full bg-slate-200 dark:bg-[#2A3447] text-[7px] font-bold text-slate-700 dark:text-slate-200 flex items-center justify-center ring-1 ring-white dark:ring-[#151B26]">
+                                                                    +{dayPeers.length - 3}
+                                                                </span>
+                                                            )}
+                                                        </div>
                                                     )}
                                                 </div>
                                             </div>
                                         );
                                     })}
                                     {Array.from({ length: trailingOffset }).map((_, i) => (
-                                        <div key={`empty-end-${i}`} className="h-[4.15rem] bg-[#F8F8FA] dark:bg-[#10151F]" />
+                                        <div key={`empty-end-${i}`} className="h-[4.65rem] bg-[#F8F8FA] dark:bg-[#10151F]" />
                                     ))}
                                 </div>
                             </div>
@@ -6118,6 +6463,55 @@
                                 );
                             })()}
 
+                            {/* Kolegové a soukromí */}
+                            <div>
+                                <h3 className="font-semibold text-[11px] uppercase tracking-wider text-slate-400 mb-1.5 px-3">Kolegové a soukromí</h3>
+                                <div className="bg-white dark:bg-[#151B26] rounded-2xl overflow-hidden border border-slate-200/80 dark:border-[#232C3B] shadow-xs divide-y divide-slate-100 dark:divide-[#232C3B]">
+                                    <div className="flex items-center justify-between p-4 gap-3">
+                                        <div className="flex items-center gap-3 min-w-0">
+                                            <PeerAvatar name={profileName || 'Uživatel'} avatar={myProfile?.avatar} seed={activePin} size="md" />
+                                            <div className="min-w-0">
+                                                <span className="font-medium text-sm text-slate-900 dark:text-white block">Moje profilovka</span>
+                                                <p className="text-[11px] text-slate-400">Zobrazí se kolegům v kalendáři</p>
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                            {myProfile?.avatar && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleRemoveAvatar(activePin)}
+                                                    className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-500 flex items-center justify-center active:scale-90 text-xs"
+                                                    title="Odstranit profilovku"
+                                                >
+                                                    <i className="fa-solid fa-trash"></i>
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => triggerAvatarUpload(activePin)}
+                                                className="px-3 py-1.5 rounded-lg bg-[#EEF2F6] dark:bg-[#1E2636] text-xs font-semibold text-[#007AFF] dark:text-[#0A84FF] active:scale-95 transition-all"
+                                            >
+                                                {myProfile?.avatar ? 'Změnit' : 'Nahrát'}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div className="flex items-center justify-between p-4 gap-3 bg-[#F6F8FB] dark:bg-[#10151F]">
+                                        <div>
+                                            <span className="font-medium text-sm block text-slate-900 dark:text-white">Sdílet mé směny s kolegy</span>
+                                            <span className="text-[11px] text-slate-400 block">Ostatní vidí jen časy pracovních směn (bez výdělku a dovolené)</span>
+                                        </div>
+                                        <button 
+                                            type="button"
+                                            onClick={handleToggleMyShareShifts}
+                                            className={`w-11 h-6 rounded-full transition-colors relative flex items-center shrink-0 ${myProfile?.shareShifts !== false ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-[#2A3447]'}`}
+                                        >
+                                            <div className={`w-5 h-5 bg-white rounded-full absolute ios-switch-knob shadow-xs ${myProfile?.shareShifts !== false ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
                             {/* Účet info a Odhlášení */}
                             <div className="space-y-3 pt-1">
                                 <div className="bg-white dark:bg-[#151B26] p-4 rounded-2xl border border-slate-200/80 dark:border-[#232C3B] shadow-xs flex items-center justify-between">
@@ -6698,9 +7092,10 @@
                     )}
 
                     {/* --- DAY SUMMARY SHEET MODAL (Clean iOS Quick View) --- */}
-                    {selectedDaySummary && shifts[selectedDaySummary] && (() => {
+                    {selectedDaySummary && (shifts[selectedDaySummary] || (peerShiftsByDate[selectedDaySummary]?.length > 0)) && (() => {
                         const shiftDate = selectedDaySummary;
-                        const s = shifts[shiftDate];
+                        const s = shifts[shiftDate] || null;
+                        const dayPeers = peerShiftsByDate[shiftDate] || [];
                         const dateObj = new Date(shiftDate + 'T00:00:00');
                         const isToday = shiftDate === todayStr;
                         const formattedFullDate = new Intl.DateTimeFormat('cs-CZ', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(dateObj);
@@ -6709,8 +7104,8 @@
                         const mKey = `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}`;
                         const isUniformActive = settings.uniformEnabled && !(settings.disabledUniformMonths?.[mKey] === true);
                         const activeUniformRate = settings.customUniformRates?.[mKey] !== undefined ? settings.customUniformRates[mKey] : (parseFloat(settings.uniformRate) || 0);
-                        const uniformPay = (s.type === 'work' && isUniformActive) ? (s.netMinutes / 60) * activeUniformRate : 0;
-                        const totalShiftGross = s.gross + uniformPay;
+                        const uniformPay = (s && s.type === 'work' && isUniformActive) ? (s.netMinutes / 60) * activeUniformRate : 0;
+                        const totalShiftGross = s ? (s.gross + uniformPay) : 0;
 
                         return (
                             <div 
@@ -6725,7 +7120,7 @@
                                     <div className="w-10 h-1 bg-slate-300 dark:bg-[#2A3447] rounded-full mx-auto mb-3 sm:hidden"></div>
 
                                     {/* Header */}
-                                    <div className="flex items-center justify-between mb-4">
+                                    <div className="flex items-center justify-between mb-4 shrink-0">
                                         <div className="min-w-0 pr-2">
                                             <div className="flex items-center gap-2">
                                                 <h3 className="font-semibold text-base text-slate-900 dark:text-white capitalize truncate">
@@ -6738,7 +7133,7 @@
                                                 )}
                                             </div>
                                             <p className="text-xs text-slate-400 font-medium mt-0.5">
-                                                {s.type === 'vacation' ? 'Dovolená' : s.type === 'sick' ? 'Nemocenská' : (contractLabels[s.contractType] || s.contractType || 'Pracovní směna')}
+                                                {!s ? 'Volný den' : s.type === 'vacation' ? 'Dovolená' : s.type === 'sick' ? 'Nemocenská' : (contractLabels[s.contractType] || s.contractType || 'Pracovní směna')}
                                             </p>
                                         </div>
                                         <button 
@@ -6751,104 +7146,142 @@
                                         </button>
                                     </div>
 
-                                    {/* Hero Earnings & Time Card */}
-                                    <div className="bg-[#EEF2F6] dark:bg-[#1E2636] p-4 rounded-2xl border border-slate-200/60 dark:border-[#2E394B] mb-3.5">
-                                        <div className="flex items-center justify-between">
-                                            <div>
-                                                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                                                    {s.type === 'work' ? 'Hrubý výdělek směny' : 'Náhrada mzdy'}
-                                                </span>
-                                                <div className="text-3xl font-bold text-slate-900 dark:text-white tracking-tight mt-0.5 tabular-nums">
-                                                    +{Math.round(totalShiftGross).toLocaleString('cs-CZ')} <span className="text-lg font-semibold text-slate-400">Kč</span>
+                                    <div className="overflow-y-auto space-y-3.5 pr-0.5">
+                                        {s && (
+                                            <>
+                                                {/* Hero Earnings & Time Card */}
+                                                <div className="bg-[#EEF2F6] dark:bg-[#1E2636] p-4 rounded-2xl border border-slate-200/60 dark:border-[#2E394B]">
+                                                    <div className="flex items-center justify-between">
+                                                        <div>
+                                                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                                                {s.type === 'work' ? 'Hrubý výdělek směny' : 'Náhrada mzdy'}
+                                                            </span>
+                                                            <div className="text-3xl font-bold text-slate-900 dark:text-white tracking-tight mt-0.5 tabular-nums">
+                                                                +{Math.round(totalShiftGross).toLocaleString('cs-CZ')} <span className="text-lg font-semibold text-slate-400">Kč</span>
+                                                            </div>
+                                                        </div>
+                                                        <div className="text-right">
+                                                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Čas</span>
+                                                            <div className="text-lg font-bold text-[#007AFF] dark:text-[#0A84FF] tracking-tight mt-0.5 tabular-nums">
+                                                                {s.type === 'work' && s.raw ? s.raw : formatHrs(s.netMinutes)}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    <div className="grid grid-cols-2 gap-2 pt-3 mt-3 border-t border-slate-200/80 dark:border-[#2E394B] text-xs">
+                                                        <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300 tabular-nums">
+                                                            <i className="fa-regular fa-clock text-[#007AFF] dark:text-[#0A84FF]"></i>
+                                                            <span>Odpracováno: <strong className="text-slate-900 dark:text-white">{formatHrs(s.netMinutes)}</strong></span>
+                                                        </div>
+                                                        <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300 tabular-nums">
+                                                            <i className="fa-solid fa-coins text-amber-500"></i>
+                                                            <span>Sazba: <strong className="text-slate-900 dark:text-white">{s.rate} Kč/h</strong></span>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                {/* Poznámka ke směně (pokud existuje) */}
+                                                {s.note && (
+                                                    <div className="bg-[#007AFF]/5 dark:bg-[#0A84FF]/10 border border-[#007AFF]/20 dark:border-[#0A84FF]/25 rounded-xl px-3.5 py-2.5 flex items-start gap-2.5">
+                                                        <i className="fa-regular fa-note-sticky text-[#007AFF] dark:text-[#0A84FF] text-xs mt-0.5 shrink-0"></i>
+                                                        <div className="min-w-0">
+                                                            <span className="text-[10px] font-semibold text-[#007AFF] dark:text-[#0A84FF] block">Poznámka</span>
+                                                            <p className="text-xs font-medium text-slate-800 dark:text-slate-200 break-words">{s.note}</p>
+                                                        </div>
+                                                    </div>
+                                                )}
+
+                                                {/* Breakdown Details Strip */}
+                                                <div className="space-y-2 bg-[#F6F8FB] dark:bg-[#10151F] p-3.5 rounded-2xl border border-slate-200/70 dark:border-[#232C3B] text-xs font-medium tabular-nums">
+                                                    {s.type === 'work' && (
+                                                        <div className="flex justify-between items-center text-slate-600 dark:text-slate-300">
+                                                            <span>Pauza</span>
+                                                            <span className="font-semibold text-slate-900 dark:text-white">
+                                                                {s.breakMinutes !== undefined && s.breakMinutes > 0 ? `${s.breakMinutes} minut` : '0 minut (bez pauzy)'}
+                                                            </span>
+                                                        </div>
+                                                    )}
+                                                    {s.base > 0 && (
+                                                        <div className="flex justify-between items-center text-slate-600 dark:text-slate-300">
+                                                            <span>Základní mzda</span>
+                                                            <span className="font-semibold text-slate-900 dark:text-white">{Math.round(s.base).toLocaleString('cs-CZ')} Kč</span>
+                                                        </div>
+                                                    )}
+                                                    {s.nBonus > 0 && (
+                                                        <div className="flex justify-between items-center text-indigo-600 dark:text-indigo-400">
+                                                            <span className="flex items-center gap-1.5"><i className="fa-solid fa-moon text-[10px]"></i> Příplatek za noc</span>
+                                                            <span className="font-semibold">+{Math.round(s.nBonus).toLocaleString('cs-CZ')} Kč</span>
+                                                        </div>
+                                                    )}
+                                                    {s.wBonus > 0 && (
+                                                        <div className="flex justify-between items-center text-amber-600 dark:text-amber-400">
+                                                            <span className="flex items-center gap-1.5"><i className="fa-solid fa-sun text-[10px]"></i> Příplatek za víkend</span>
+                                                            <span className="font-semibold">+{Math.round(s.wBonus).toLocaleString('cs-CZ')} Kč</span>
+                                                        </div>
+                                                    )}
+                                                    {s.hBonus > 0 && (
+                                                        <div className="flex justify-between items-center text-rose-600 dark:text-rose-400">
+                                                            <span className="flex items-center gap-1.5"><i className="fa-solid fa-champagne-glasses text-[10px]"></i> Příplatek za svátek</span>
+                                                            <span className="font-semibold">+{Math.round(s.hBonus).toLocaleString('cs-CZ')} Kč</span>
+                                                        </div>
+                                                    )}
+                                                    {uniformPay > 0 && (
+                                                        <div className="flex justify-between items-center text-emerald-600 dark:text-emerald-400">
+                                                            <span className="flex items-center gap-1.5"><i className="fa-solid fa-shirt text-[10px]"></i> Příspěvek na uniformu</span>
+                                                            <span className="font-semibold">+{Math.round(uniformPay).toLocaleString('cs-CZ')} Kč</span>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            </>
+                                        )}
+
+                                        {/* Kolegové v práci */}
+                                        {dayPeers.length > 0 && (
+                                            <div className="bg-[#F6F8FB] dark:bg-[#10151F] rounded-2xl border border-slate-200/70 dark:border-[#232C3B] overflow-hidden">
+                                                <div className="px-3.5 py-2.5 border-b border-slate-200/60 dark:border-[#232C3B] flex items-center justify-between">
+                                                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                                                        <i className="fa-solid fa-users text-[#007AFF] dark:text-[#0A84FF] text-[10px]"></i>
+                                                        Kolegové v práci ({dayPeers.length})
+                                                    </span>
+                                                </div>
+                                                <div className="divide-y divide-slate-200/60 dark:divide-[#232C3B]">
+                                                    {dayPeers.map(p => (
+                                                        <div key={p.pin} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                                                            <div className="flex items-center gap-2.5 min-w-0">
+                                                                <PeerAvatar name={p.name} avatar={p.avatar} seed={p.pin} size="sm" isOnline={p.isLiveNow} />
+                                                                <div className="min-w-0">
+                                                                    <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">{p.name}</p>
+                                                                    {p.isLiveNow && (
+                                                                        <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">Právě v práci</span>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                            <span className="text-xs font-semibold text-[#007AFF] dark:text-[#0A84FF] bg-[#007AFF]/10 dark:bg-[#0A84FF]/15 px-2.5 py-1 rounded-lg tabular-nums shrink-0">
+                                                                {p.raw}
+                                                            </span>
+                                                        </div>
+                                                    ))}
                                                 </div>
                                             </div>
-                                            <div className="text-right">
-                                                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Čas</span>
-                                                <div className="text-lg font-bold text-[#007AFF] dark:text-[#0A84FF] tracking-tight mt-0.5 tabular-nums">
-                                                    {s.type === 'work' && s.raw ? s.raw : formatHrs(s.netMinutes)}
-                                                </div>
-                                            </div>
-                                        </div>
-
-                                        <div className="grid grid-cols-2 gap-2 pt-3 mt-3 border-t border-slate-200/80 dark:border-[#2E394B] text-xs">
-                                            <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300 tabular-nums">
-                                                <i className="fa-regular fa-clock text-[#007AFF] dark:text-[#0A84FF]"></i>
-                                                <span>Odpracováno: <strong className="text-slate-900 dark:text-white">{formatHrs(s.netMinutes)}</strong></span>
-                                            </div>
-                                            <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300 tabular-nums">
-                                                <i className="fa-solid fa-coins text-amber-500"></i>
-                                                <span>Sazba: <strong className="text-slate-900 dark:text-white">{s.rate} Kč/h</strong></span>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* Poznámka ke směně (pokud existuje) */}
-                                    {s.note && (
-                                        <div className="mb-3.5 bg-[#007AFF]/5 dark:bg-[#0A84FF]/10 border border-[#007AFF]/20 dark:border-[#0A84FF]/25 rounded-xl px-3.5 py-2.5 flex items-start gap-2.5">
-                                            <i className="fa-regular fa-note-sticky text-[#007AFF] dark:text-[#0A84FF] text-xs mt-0.5 shrink-0"></i>
-                                            <div className="min-w-0">
-                                                <span className="text-[10px] font-semibold text-[#007AFF] dark:text-[#0A84FF] block">Poznámka</span>
-                                                <p className="text-xs font-medium text-slate-800 dark:text-slate-200 break-words">{s.note}</p>
-                                            </div>
-                                        </div>
-                                    )}
-
-                                    {/* Breakdown Details Strip */}
-                                    <div className="space-y-2 bg-[#F6F8FB] dark:bg-[#10151F] p-3.5 rounded-2xl border border-slate-200/70 dark:border-[#232C3B] mb-4 text-xs font-medium tabular-nums">
-                                        {s.type === 'work' && (
-                                            <div className="flex justify-between items-center text-slate-600 dark:text-slate-300">
-                                                <span>Pauza</span>
-                                                <span className="font-semibold text-slate-900 dark:text-white">
-                                                    {s.breakMinutes !== undefined && s.breakMinutes > 0 ? `${s.breakMinutes} minut` : '0 minut (bez pauzy)'}
-                                                </span>
-                                            </div>
-                                        )}
-                                        {s.base > 0 && (
-                                            <div className="flex justify-between items-center text-slate-600 dark:text-slate-300">
-                                                <span>Základní mzda</span>
-                                                <span className="font-semibold text-slate-900 dark:text-white">{Math.round(s.base).toLocaleString('cs-CZ')} Kč</span>
-                                            </div>
-                                        )}
-                                        {s.nBonus > 0 && (
-                                            <div className="flex justify-between items-center text-indigo-600 dark:text-indigo-400">
-                                                <span className="flex items-center gap-1.5"><i className="fa-solid fa-moon text-[10px]"></i> Příplatek za noc</span>
-                                                <span className="font-semibold">+{Math.round(s.nBonus).toLocaleString('cs-CZ')} Kč</span>
-                                            </div>
-                                        )}
-                                        {s.wBonus > 0 && (
-                                            <div className="flex justify-between items-center text-amber-600 dark:text-amber-400">
-                                                <span className="flex items-center gap-1.5"><i className="fa-solid fa-sun text-[10px]"></i> Příplatek za víkend</span>
-                                                <span className="font-semibold">+{Math.round(s.wBonus).toLocaleString('cs-CZ')} Kč</span>
-                                            </div>
-                                        )}
-                                        {s.hBonus > 0 && (
-                                            <div className="flex justify-between items-center text-rose-600 dark:text-rose-400">
-                                                <span className="flex items-center gap-1.5"><i className="fa-solid fa-champagne-glasses text-[10px]"></i> Příplatek za svátek</span>
-                                                <span className="font-semibold">+{Math.round(s.hBonus).toLocaleString('cs-CZ')} Kč</span>
-                                            </div>
-                                        )}
-                                        {uniformPay > 0 && (
-                                            <div className="flex justify-between items-center text-emerald-600 dark:text-emerald-400">
-                                                <span className="flex items-center gap-1.5"><i className="fa-solid fa-shirt text-[10px]"></i> Příspěvek na uniformu</span>
-                                                <span className="font-semibold">+{Math.round(uniformPay).toLocaleString('cs-CZ')} Kč</span>
-                                            </div>
                                         )}
                                     </div>
 
-                                    {/* Action Buttons: [Smazat] and [Upravit směnu] */}
-                                    <div className="flex gap-2.5 pt-1">
-                                        <button 
-                                            type="button"
-                                            onClick={() => {
-                                                const dToDel = shiftDate;
-                                                setSelectedDaySummary(null);
-                                                deleteShiftByDate(dToDel);
-                                            }}
-                                            className="p-3 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-900/40 text-rose-500 rounded-xl active:scale-95 transition-all aspect-square flex items-center justify-center shrink-0"
-                                            title="Smazat směnu"
-                                        >
-                                            <i className="fa-solid fa-trash text-sm"></i>
-                                        </button>
+                                    {/* Action Buttons */}
+                                    <div className="flex gap-2.5 pt-4 shrink-0">
+                                        {s && (
+                                            <button 
+                                                type="button"
+                                                onClick={() => {
+                                                    const dToDel = shiftDate;
+                                                    setSelectedDaySummary(null);
+                                                    deleteShiftByDate(dToDel);
+                                                }}
+                                                className="p-3 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-900/40 text-rose-500 rounded-xl active:scale-95 transition-all aspect-square flex items-center justify-center shrink-0"
+                                                title="Smazat směnu"
+                                            >
+                                                <i className="fa-solid fa-trash text-sm"></i>
+                                            </button>
+                                        )}
 
                                         <button 
                                             type="button"
@@ -6859,7 +7292,8 @@
                                             }}
                                             className="flex-1 bg-[#007AFF] hover:bg-[#0066D6] text-white font-semibold py-3 px-4 rounded-xl active:scale-[0.98] transition-all flex items-center justify-center gap-2 text-xs"
                                         >
-                                            <i className="fa-solid fa-pen-to-square text-xs"></i> Upravit směnu
+                                            <i className={`fa-solid ${s ? 'fa-pen-to-square' : 'fa-plus'} text-xs`}></i>
+                                            {s ? 'Upravit směnu' : 'Přidat moji směnu'}
                                         </button>
                                     </div>
                                 </div>
@@ -7605,6 +8039,266 @@
                                                     </>
                                                 )}
                                             </button>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    })()}
+
+                    {/* --- COLLEAGUES / PEERS MODAL (Clean iOS Bottom Sheet) --- */}
+                    {showPeersModal && (() => {
+                        const q = peersSearch.trim().toLowerCase();
+                        const visibleList = allProfiles
+                            .filter(p => {
+                                if (!peersAdminMode) {
+                                    if (p.pin === activePin) return false;
+                                    if (p.hiddenFromDirectory) return false;
+                                }
+                                if (q && !p.name.toLowerCase().includes(q) && !p.pin.toLowerCase().includes(q)) return false;
+                                return true;
+                            })
+                            .sort((a, b) => {
+                                const aStar = starredPeers.includes(a.pin) ? 0 : 1;
+                                const bStar = starredPeers.includes(b.pin) ? 0 : 1;
+                                if (aStar !== bStar) return aStar - bStar;
+                                return a.name.localeCompare(b.name, 'cs');
+                            });
+
+                        return (
+                            <div 
+                                className="fixed inset-0 bg-black/40 backdrop-blur-xs z-[60] flex items-end justify-center sm:items-center sm:p-4 animate-fade-in overscroll-contain"
+                                onClick={(e) => { if (e.target === e.currentTarget) { setShowPeersModal(false); setEditingPeerPin(null); } }}
+                                onTouchMove={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                                onWheel={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                            >
+                                <div 
+                                    onClick={(e) => e.stopPropagation()} 
+                                    className="bg-white dark:bg-[#151B26] w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col max-h-[88vh] animate-slide-up border-t border-slate-200/80 dark:border-[#232C3B] pb-safe overscroll-contain"
+                                >
+                                    <div className="w-10 h-1 bg-slate-300 dark:bg-[#2A3447] rounded-full mx-auto mb-3 sm:hidden"></div>
+
+                                    {/* Header */}
+                                    <div className="flex items-center justify-between gap-2 mb-3.5 shrink-0">
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                            <div className="w-9 h-9 rounded-xl bg-[#007AFF]/10 dark:bg-[#0A84FF]/20 text-[#007AFF] dark:text-[#0A84FF] flex items-center justify-center shrink-0">
+                                                <i className="fa-solid fa-users text-sm"></i>
+                                            </div>
+                                            <div className="min-w-0">
+                                                <h3 className="font-semibold text-base text-slate-900 dark:text-white leading-tight">Kolegové</h3>
+                                                <p className="text-[11px] text-slate-400 font-medium">
+                                                    {activeStarredPins.length > 0 ? `Sleduješ ${activeStarredPins.length} ${activeStarredPins.length === 1 ? 'kolegu' : activeStarredPins.length < 5 ? 'kolegy' : 'kolegů'}` : 'Vyber si hvězdičkou, koho chceš vidět v kalendáři'}
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                            {isAdmin && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => { setPeersAdminMode(v => !v); setEditingPeerPin(null); }}
+                                                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all active:scale-95 flex items-center gap-1 ${
+                                                        peersAdminMode
+                                                            ? 'bg-[#007AFF] text-white'
+                                                            : 'bg-[#EEF2F6] dark:bg-[#1E2636] text-slate-600 dark:text-slate-300'
+                                                    }`}
+                                                    title="Správa profilovek a profilů"
+                                                >
+                                                    <i className="fa-solid fa-shield-halved text-[10px]"></i>
+                                                    <span>Admin</span>
+                                                </button>
+                                            )}
+                                            <button 
+                                                type="button"
+                                                onClick={() => { setShowPeersModal(false); setEditingPeerPin(null); }} 
+                                                className="w-8 h-8 bg-slate-100 dark:bg-[#1E2636] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-90 transition-transform"
+                                            >
+                                                <i className="fa-solid fa-xmark text-sm"></i>
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {/* Search bar */}
+                                    {allProfiles.length > 4 && (
+                                        <div className="relative mb-3 shrink-0">
+                                            <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
+                                            <input
+                                                type="text"
+                                                value={peersSearch}
+                                                onChange={(e) => setPeersSearch(e.target.value)}
+                                                placeholder="Hledat kolegu..."
+                                                className="w-full bg-[#EEF2F6] dark:bg-[#1E2636] rounded-xl py-2 pl-8 pr-8 text-xs font-medium text-slate-900 dark:text-white outline-none focus:ring-2 ring-[#007AFF]"
+                                            />
+                                            {peersSearch && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setPeersSearch('')}
+                                                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs"
+                                                >
+                                                    <i className="fa-solid fa-xmark"></i>
+                                                </button>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    {/* List */}
+                                    <div className="flex-1 overflow-y-auto space-y-2 pr-0.5 overscroll-contain">
+                                        {visibleList.length === 0 ? (
+                                            <div className="text-center py-8 px-4">
+                                                <div className="w-12 h-12 rounded-2xl bg-[#EEF2F6] dark:bg-[#1E2636] text-slate-400 flex items-center justify-center mx-auto mb-2.5 text-lg">
+                                                    <i className="fa-solid fa-user-group"></i>
+                                                </div>
+                                                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Žádní kolegové nenalezeni</p>
+                                                <p className="text-xs text-slate-400 mt-1">Jakmile si aplikaci založí další kolegové, objeví se automaticky tady.</p>
+                                            </div>
+                                        ) : (
+                                            visibleList.map(p => {
+                                                const isMe = p.pin === activePin;
+                                                const isStarred = starredPeers.includes(p.pin);
+                                                const canFollow = !isMe && p.shareShifts !== false;
+                                                const status = peerLiveStatus[p.pin];
+                                                const isEditingThis = editingPeerPin === p.pin;
+
+                                                return (
+                                                    <div key={p.pin} className="bg-[#F6F8FB] dark:bg-[#10151F] rounded-2xl border border-slate-200/70 dark:border-[#232C3B] p-3 transition-all">
+                                                        <div className="flex items-center justify-between gap-2.5">
+                                                            <div className="flex items-center gap-3 min-w-0">
+                                                                <PeerAvatar
+                                                                    name={p.name}
+                                                                    avatar={p.avatar}
+                                                                    seed={p.pin}
+                                                                    size="md"
+                                                                    isOnline={Boolean(isStarred && status?.isLiveNow)}
+                                                                />
+                                                                <div className="min-w-0">
+                                                                    <div className="flex items-center gap-1.5">
+                                                                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{p.name}</p>
+                                                                        {isMe && (
+                                                                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#007AFF]/10 text-[#007AFF] dark:text-[#0A84FF]">Ty</span>
+                                                                        )}
+                                                                        {peersAdminMode && p.hiddenFromDirectory && (
+                                                                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-[#2A3447] text-slate-500 dark:text-slate-300">Skrytý</span>
+                                                                        )}
+                                                                    </div>
+                                                                    {p.shareShifts === false ? (
+                                                                        <p className="text-[11px] text-slate-400 flex items-center gap-1">
+                                                                            <i className="fa-solid fa-lock text-[9px]"></i> Soukromý rozvrh
+                                                                        </p>
+                                                                    ) : isStarred && status?.isLiveNow ? (
+                                                                        <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                                                            Právě v práci · {status.todayRaw}
+                                                                        </p>
+                                                                    ) : isStarred && status?.todayRaw ? (
+                                                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                                                            Dnes {status.todayRaw}
+                                                                        </p>
+                                                                    ) : (
+                                                                        <p className="text-[11px] text-slate-400">
+                                                                            {isStarred ? 'Sledováno v kalendáři' : 'Klepni na hvězdičku pro sledování'}
+                                                                        </p>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+
+                                                            {!isMe && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={!canFollow}
+                                                                    onClick={() => toggleStarPeer(p.pin)}
+                                                                    className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all active:scale-90 shrink-0 ${
+                                                                        !canFollow
+                                                                            ? 'opacity-30 cursor-not-allowed text-slate-400'
+                                                                            : isStarred
+                                                                                ? 'bg-amber-400/15 text-amber-400'
+                                                                                : 'bg-white dark:bg-[#1E2636] text-slate-300 dark:text-slate-500 hover:text-amber-400 border border-slate-200/70 dark:border-[#2E394B]'
+                                                                    }`}
+                                                                    title={canFollow ? (isStarred ? 'Zrušit sledování' : 'Sledovat směny') : 'Uživatel má vypnuté sdílení'}
+                                                                >
+                                                                    <i className={`${isStarred && canFollow ? 'fa-solid' : 'fa-regular'} fa-star text-base`}></i>
+                                                                </button>
+                                                            )}
+                                                        </div>
+
+                                                        {/* Admin Controls */}
+                                                        {peersAdminMode && isAdmin && (
+                                                            <div className="mt-2.5 pt-2.5 border-t border-slate-200/70 dark:border-[#232C3B] space-y-2">
+                                                                {isEditingThis ? (
+                                                                    <div className="flex items-center gap-1.5">
+                                                                        <input
+                                                                            type="text"
+                                                                            value={editingPeerName}
+                                                                            onChange={(e) => setEditingPeerName(e.target.value)}
+                                                                            className="flex-1 bg-white dark:bg-[#1E2636] border border-slate-200 dark:border-[#2E394B] rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-white outline-none focus:ring-2 ring-[#007AFF]"
+                                                                            placeholder="Jméno a příjmení"
+                                                                        />
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => {
+                                                                                const parts = editingPeerName.trim().split(/\s+/);
+                                                                                const firstName = parts[0] || '';
+                                                                                const lastName = parts.slice(1).join(' ');
+                                                                                if (firstName) {
+                                                                                    handleAdminUpdateProfile(p.pin, { firstName, lastName });
+                                                                                }
+                                                                                setEditingPeerPin(null);
+                                                                            }}
+                                                                            className="px-2.5 py-1.5 rounded-lg bg-[#007AFF] text-white text-xs font-semibold active:scale-95"
+                                                                        >
+                                                                            Uložit
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => setEditingPeerPin(null)}
+                                                                            className="px-2 py-1.5 rounded-lg bg-slate-200 dark:bg-[#2A3447] text-slate-600 dark:text-slate-300 text-xs font-semibold"
+                                                                        >
+                                                                            Zrušit
+                                                                        </button>
+                                                                    </div>
+                                                                ) : (
+                                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => triggerAvatarUpload(p.pin)}
+                                                                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1E2636] border border-slate-200/80 dark:border-[#2E394B] text-[11px] font-medium text-slate-700 dark:text-slate-200 active:scale-95 flex items-center gap-1"
+                                                                        >
+                                                                            <i className="fa-solid fa-camera text-[10px] text-[#007AFF]"></i> Fotka
+                                                                        </button>
+                                                                        {p.avatar && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => handleRemoveAvatar(p.pin)}
+                                                                                className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-[11px] font-medium text-rose-500 active:scale-95"
+                                                                            >
+                                                                                Smazat fotku
+                                                                            </button>
+                                                                        )}
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => { setEditingPeerPin(p.pin); setEditingPeerName(p.name); }}
+                                                                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1E2636] border border-slate-200/80 dark:border-[#2E394B] text-[11px] font-medium text-slate-700 dark:text-slate-200 active:scale-95 flex items-center gap-1"
+                                                                        >
+                                                                            <i className="fa-solid fa-pen text-[9px]"></i> Jméno
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => handleAdminUpdateProfile(p.pin, { shareShifts: p.shareShifts === false })}
+                                                                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1E2636] border border-slate-200/80 dark:border-[#2E394B] text-[11px] font-medium text-slate-700 dark:text-slate-200 active:scale-95"
+                                                                        >
+                                                                            {p.shareShifts === false ? 'Povolit sdílení' : 'Vypnout sdílení'}
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => handleAdminUpdateProfile(p.pin, { hiddenFromDirectory: !p.hiddenFromDirectory })}
+                                                                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1E2636] border border-slate-200/80 dark:border-[#2E394B] text-[11px] font-medium text-slate-700 dark:text-slate-200 active:scale-95"
+                                                                        >
+                                                                            {p.hiddenFromDirectory ? 'Zobrazit v seznamu' : 'Skrýt ze seznamu'}
+                                                                        </button>
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })
                                         )}
                                     </div>
                                 </div>
