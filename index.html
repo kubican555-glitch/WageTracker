@@ -2083,7 +2083,7 @@
                 const img = new Image();
                 img.onload = () => {
                     try {
-                        const maxDim = 1600;
+                        const maxDim = 1100;
                         let w = img.naturalWidth || img.width;
                         let h = img.naturalHeight || img.height;
                         if (w > maxDim || h > maxDim) {
@@ -2096,7 +2096,7 @@
                         canvas.height = h;
                         const ctx = canvas.getContext('2d');
                         ctx.drawImage(img, 0, 0, w, h);
-                        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+                        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
                         const base64 = dataUrl.split(',')[1];
                         URL.revokeObjectURL(objectUrl);
                         resolve({
@@ -2152,15 +2152,10 @@
                 setImportLoading(true);
                 setImportError('');
                 try {
-                    const idToken = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
                     const res = await fetch('/api/parse-shifts', {
                         method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
-                        },
+                        headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
-                            pin: activePin,
                             images: imgsToUse.map(i => ({ data: i.data, mimeType: i.mimeType })),
                             hintYear: yHint,
                             hintMonth: mHint + 1

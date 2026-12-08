@@ -1,100 +1,11 @@
 const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
-const PROJECT_ID = 'wagetracker-cd4c4';
-const FIREBASE_API_KEY = 'AIzaSyDI-epsVMbb2zD-akr72t5SLDoI6M7ieqY';
-const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents`;
-const DAILY_AI_LIMIT = Number(process.env.DAILY_AI_LIMIT) || 25;
 
-// Prefer fast, reliable Flash models first, with full fallback chain
+// Fastest multimodal models for instant UI response (minimal thinking first)
 const GEMINI_MODELS = [
-    { id: 'gemini-3.8-flash', thinkingLevel: 'low' },
-    { id: 'gemini-3.6-flash', thinkingLevel: 'low' },
-    { id: 'gemini-4-hydrogen', thinkingLevel: 'low' },
-    { id: 'gemini-3.5-flash-lite', thinkingLevel: null }
+    { id: 'gemini-3.6-flash', thinkingLevel: 'minimal' },
+    { id: 'gemini-3.5-flash-lite', thinkingLevel: null },
+    { id: 'gemini-3.8-flash', thinkingLevel: 'low' }
 ];
-
-const memoryRateLimiter = new Map();
-
-async function verifyFirebaseUser(idToken) {
-    if (!idToken) return false;
-    const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${FIREBASE_API_KEY}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken })
-    });
-    if (!res.ok) return false;
-    const data = await res.json();
-    return Array.isArray(data?.users) && data.users.length > 0;
-}
-
-async function checkAndIncrementUsage(pin, idToken) {
-    // 1. Verify profile exists in Firestore
-    const profRes = await fetch(`${FIRESTORE_BASE}/profiles/${encodeURIComponent(pin)}`, {
-        headers: { Authorization: `Bearer ${idToken}` }
-    });
-    if (!profRes.ok) {
-        return { ok: false, status: 403, message: 'Neplatný uživatelský profil.' };
-    }
-
-    // 2. Check optional ALLOWED_PINS restriction from Vercel env
-    const allowedRaw = process.env.ALLOWED_PINS;
-    if (allowedRaw && allowedRaw.trim()) {
-        const allowedSet = new Set(allowedRaw.split(',').map(s => s.trim()).filter(Boolean));
-        if (!allowedSet.has(pin)) {
-            return { ok: false, status: 403, message: 'AI import je omezen jen na povolené účty.' };
-        }
-    }
-
-    // 3. Enforce daily quota per PIN (in Firestore settings doc + in-memory guard)
-    const today = new Date().toISOString().slice(0, 10);
-    const memKey = `${pin}:${today}`;
-    const memCount = memoryRateLimiter.get(memKey) || 0;
-    if (memCount >= DAILY_AI_LIMIT) {
-        return { ok: false, status: 429, message: `Denní limit (${DAILY_AI_LIMIT} analýz) byl vyčerpán.` };
-    }
-
-    try {
-        const setRes = await fetch(`${FIRESTORE_BASE}/settings/${encodeURIComponent(pin)}`, {
-            headers: { Authorization: `Bearer ${idToken}` }
-        });
-        let currentCount = 0;
-        if (setRes.ok) {
-            const doc = await setRes.json();
-            const fields = doc?.fields || {};
-            const storedDate = fields.aiUsageDate?.stringValue || '';
-            const storedCount = Number(fields.aiUsageCount?.integerValue || fields.aiUsageCount?.doubleValue || 0);
-            if (storedDate === today) currentCount = storedCount;
-        }
-        if (currentCount >= DAILY_AI_LIMIT) {
-            memoryRateLimiter.set(memKey, currentCount);
-            return { ok: false, status: 429, message: `Denní limit (${DAILY_AI_LIMIT} analýz) byl vyčerpán.` };
-        }
-
-        const nextCount = currentCount + 1;
-        memoryRateLimiter.set(memKey, nextCount);
-
-        await fetch(
-            `${FIRESTORE_BASE}/settings/${encodeURIComponent(pin)}?updateMask.fieldPaths=aiUsageDate&updateMask.fieldPaths=aiUsageCount`,
-            {
-                method: 'PATCH',
-                headers: {
-                    Authorization: `Bearer ${idToken}`,
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    fields: {
-                        aiUsageDate: { stringValue: today },
-                        aiUsageCount: { integerValue: String(nextCount) }
-                    }
-                })
-            }
-        );
-    } catch (e) {
-        // Fallback to in-memory counter if settings PATCH fails
-        memoryRateLimiter.set(memKey, memCount + 1);
-    }
-
-    return { ok: true };
-}
 
 const EXTRACTION_SCHEMA = {
     type: 'object',
@@ -165,7 +76,7 @@ module.exports = async function handler(req, res) {
     if (req.method === 'OPTIONS') {
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
         res.status(204).end();
         return;
     }
@@ -185,37 +96,7 @@ module.exports = async function handler(req, res) {
     }
 
     try {
-        const authHeader = req.headers?.authorization || req.headers?.Authorization || '';
-        const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
         const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
-        const pin = typeof body.pin === 'string' ? body.pin.trim() : '';
-
-        if (!idToken || !pin || !/^[a-zA-Z0-9_-]{3,40}$/.test(pin)) {
-            res.status(401).json({
-                error: 'UNAUTHORIZED',
-                message: 'Pro AI import musíš být přihlášený v aplikaci.'
-            });
-            return;
-        }
-
-        const isValidUser = await verifyFirebaseUser(idToken);
-        if (!isValidUser) {
-            res.status(401).json({
-                error: 'UNAUTHORIZED',
-                message: 'Neplatné přihlášení. Obnov prosím aplikaci a zkus to znovu.'
-            });
-            return;
-        }
-
-        const usageCheck = await checkAndIncrementUsage(pin, idToken);
-        if (!usageCheck.ok) {
-            res.status(usageCheck.status).json({
-                error: 'ACCESS_DENIED',
-                message: usageCheck.message
-            });
-            return;
-        }
-
         const images = Array.isArray(body.images) ? body.images : [];
         const hintYear = Number(body.hintYear) || new Date().getFullYear();
         const hintMonth = Number(body.hintMonth) || (new Date().getMonth() + 1);
@@ -232,7 +113,7 @@ module.exports = async function handler(req, res) {
             'Analyze these mobile schedule screenshots (e.g., McDonald\'s next.mymcd.eu "Plán směn" or similar Czech shift calendar).',
             'Rules:',
             '1. Extract ONLY active rows/bars that contain an actual shift time range (like "15:00 – 00:00", "12:00 - 20:30", "09:00 – 15:00").',
-            '2. STRIKETHROUGH / MULTIPLE BARS RULE (CRITICAL): If a day row has BOTH a yellow/orange bar with crossed-out / strikethrough text (e.g. ~~11:30 – 20:00~~) AND a green bar (e.g. 12:30 – 20:00), COMPLETELY IGNORE the crossed-out yellow/orange bar and extract ONLY the green bar! Also ignore any crossed-out time anywhere.',
+            '2. STRIKETHROUGH / MULTIPLE BARS RULE (CRITICAL): If a day row has BOTH a yellow/orange bar with crossed-out / strikethrough text (e.g. ~~11:30 – 20:00~~) AND a green bar (e.g. 12:30 – 20:00), COMPLETELY IGNORE the crossed-out yellow/orange bar and extract ONLY the green active bar! Also ignore any crossed-out time anywhere.',
             '3. Completely IGNORE empty white rows, pale empty rows without times, phone status bar clocks (e.g. "17:25" at the very top), and browser UI.',
             '4. Completely IGNORE Czech public holiday names printed in red (such as "Den boje za svobodu a demokracii", "Štědrý den", etc.) — leave "note" as empty string "" unless there is an explicit work position/comment inside the bar itself.',
             '5. Both bars with a green checkmark circle and bars without a checkmark (as long as not crossed out) are valid shifts — include both.',
@@ -301,9 +182,7 @@ module.exports = async function handler(req, res) {
             }
             console.error(`Gemini model ${candidate.id} failed (${lastStatus}):`, lastDetail);
 
-            // Retry / fall back to next model on transient capacity/rate-limit errors
             if ([404, 429, 500, 502, 503, 504].includes(lastStatus)) {
-                await new Promise((r) => setTimeout(r, 250));
                 continue;
             }
             break;
