@@ -4475,80 +4475,61 @@
                     {activeTab === 'list' && (
                         <div 
                             key={`list-${year}-${month}`}
-                            className={`space-y-3.5 ${swipeDirection === 'left' ? 'animate-month-slide-left' : swipeDirection === 'right' ? 'animate-month-slide-right' : 'animate-tab-enter'}`}
+                            className={`space-y-3 ${swipeDirection === 'left' ? 'animate-month-slide-left' : swipeDirection === 'right' ? 'animate-month-slide-right' : 'animate-tab-enter'}`}
                         >
-                            {/* Top Title & Actions Bar */}
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-1 py-0.5">
-                                <div className="flex items-center gap-2">
-                                    <h2 className="font-semibold text-xs text-slate-500 dark:text-slate-400">
-                                        Směny za měsíc
-                                    </h2>
-                                    <span className="bg-blue-50 dark:bg-blue-950/50 text-[#007AFF] dark:text-[#0A84FF] px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums">
-                                        {monthlyData.list.length}
-                                    </span>
+                            {/* Single Clean Top Bar: View Switch + Compact Actions */}
+                            <div className="flex items-center justify-between gap-2">
+                                <div className="flex-1 bg-slate-200/70 dark:bg-[#151B26] p-1 rounded-xl flex items-center gap-1 border border-slate-200/60 dark:border-[#232C3B] min-w-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => saveSettings({ ...settings, showOffDaysInList: false })}
+                                        className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-semibold transition-all duration-150 flex items-center justify-center gap-1 active:scale-95 whitespace-nowrap ${
+                                            !settings.showOffDaysInList
+                                                ? 'bg-white dark:bg-[#1E2636] text-[#007AFF] dark:text-white shadow-xs'
+                                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                                        }`}
+                                    >
+                                        <span>Jen směny ({monthlyData.list.length})</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => saveSettings({ ...settings, showOffDaysInList: true })}
+                                        className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-semibold transition-all duration-150 flex items-center justify-center gap-1 active:scale-95 whitespace-nowrap ${
+                                            settings.showOffDaysInList
+                                                ? 'bg-white dark:bg-[#1E2636] text-[#007AFF] dark:text-white shadow-xs'
+                                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                                        }`}
+                                    >
+                                        <span>Všechny dny ({daysInMonth})</span>
+                                    </button>
                                 </div>
-                                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                                    {weeklyGroups.length > 0 && (
-                                        <button 
-                                            type="button"
-                                            onClick={toggleAllWeeks} 
-                                            className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 bg-white dark:bg-[#151B26] px-3 py-1.5 rounded-xl hover:bg-slate-50 dark:hover:bg-[#1E2636] active:scale-95 transition-all flex items-center gap-1.5 border border-slate-200/80 dark:border-[#232C3B] whitespace-nowrap"
-                                            title={areAllWeeksCollapsed ? "Rozbalit všechny týdny" : "Sbalit všechny týdny"}
-                                        >
-                                            <i className={`fa-solid ${areAllWeeksCollapsed ? 'fa-angles-down text-[#007AFF]' : 'fa-angles-up text-slate-400'} text-[10px]`}></i>
-                                            <span>{areAllWeeksCollapsed ? 'Rozbalit vše' : 'Sbalit vše'}</span>
-                                        </button>
-                                    )}
-                                    {isViewingCurrentMonth && (
-                                        <button 
-                                            type="button"
-                                            onClick={scrollToTodayInList} 
-                                            className="text-[11px] font-semibold text-[#007AFF] dark:text-[#0A84FF] bg-blue-50 dark:bg-blue-950/40 px-3 py-1.5 rounded-xl hover:bg-blue-100 dark:hover:bg-blue-950/60 active:scale-95 transition-all flex items-center gap-1.5 border border-blue-200/60 dark:border-blue-900/40 whitespace-nowrap"
-                                            title="Přejít na dnešní den"
-                                        >
-                                            <i className="fa-solid fa-location-crosshairs text-xs"></i>
-                                            <span>Dnešek</span>
-                                        </button>
-                                    )}
-                                    {monthlyData.list.length > 0 && (
-                                        <button 
-                                            type="button"
-                                            onClick={() => setShowBulkModal(true)} 
-                                            className="text-[11px] font-semibold text-[#007AFF] dark:text-[#0A84FF] bg-blue-50 dark:bg-blue-950/40 px-3 py-1.5 rounded-xl hover:bg-blue-100 dark:hover:bg-blue-950/60 active:scale-95 transition-all flex items-center gap-1.5 border border-blue-200/60 dark:border-blue-900/40 whitespace-nowrap"
-                                        >
-                                            <i className="fa-solid fa-pen-to-square text-xs"></i>
-                                            <span>Hromadná změna</span>
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
 
-                            {/* View Switch: Pouze směny vs Všechny dny (včetně volna) */}
-                            <div className="bg-slate-200/70 dark:bg-[#151B26] p-1 rounded-xl flex items-center gap-1 border border-slate-200/60 dark:border-[#232C3B]">
-                                <button
-                                    type="button"
-                                    onClick={() => saveSettings({ ...settings, showOffDaysInList: false })}
-                                    className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all duration-150 flex items-center justify-center gap-1.5 active:scale-95 ${
-                                        !settings.showOffDaysInList
-                                            ? 'bg-white dark:bg-[#1E2636] text-[#007AFF] dark:text-white shadow-xs'
-                                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                                    }`}
-                                >
-                                    <i className="fa-solid fa-list-ul text-[10px]"></i>
-                                    <span>Pouze směny ({monthlyData.list.length})</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => saveSettings({ ...settings, showOffDaysInList: true })}
-                                    className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all duration-150 flex items-center justify-center gap-1.5 active:scale-95 ${
-                                        settings.showOffDaysInList
-                                            ? 'bg-white dark:bg-[#1E2636] text-[#007AFF] dark:text-white shadow-xs'
-                                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                                    }`}
-                                >
-                                    <i className="fa-regular fa-calendar-days text-[10px]"></i>
-                                    <span>Všechny dny ({daysInMonth})</span>
-                                </button>
+                                {(isViewingCurrentMonth || monthlyData.list.length > 0) && (
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                        {isViewingCurrentMonth && (
+                                            <button 
+                                                type="button"
+                                                onClick={scrollToTodayInList} 
+                                                className="h-8 px-2.5 rounded-xl bg-white dark:bg-[#151B26] border border-slate-200/80 dark:border-[#232C3B] text-[#007AFF] dark:text-[#0A84FF] text-[11px] font-semibold active:scale-95 transition-all flex items-center gap-1 whitespace-nowrap"
+                                                title="Přejít na dnešní den"
+                                            >
+                                                <i className="fa-solid fa-location-crosshairs text-[11px]"></i>
+                                                <span className="hidden sm:inline">Dnešek</span>
+                                            </button>
+                                        )}
+                                        {monthlyData.list.length > 0 && (
+                                            <button 
+                                                type="button"
+                                                onClick={() => setShowBulkModal(true)} 
+                                                className="h-8 px-2.5 rounded-xl bg-white dark:bg-[#151B26] border border-slate-200/80 dark:border-[#232C3B] text-[#007AFF] dark:text-[#0A84FF] text-[11px] font-semibold active:scale-95 transition-all flex items-center gap-1 whitespace-nowrap"
+                                                title="Hromadná změna sazeb"
+                                            >
+                                                <i className="fa-solid fa-coins text-[11px]"></i>
+                                                <span>Sazby</span>
+                                            </button>
+                                        )}
+                                    </div>
+                                )}
                             </div>
                             
                             {(!settings.showOffDaysInList && monthlyData.list.length === 0) ? (
@@ -4573,7 +4554,7 @@
                                         </button>
                                         <button 
                                             type="button"
-                                            onClick={() => setActiveTab('calendar')} 
+                                            onClick={() => switchTab('calendar')} 
                                             className="flex-1 bg-[#EEF2F6] dark:bg-[#1E2636] hover:bg-slate-200 dark:hover:bg-[#2A3447] text-slate-700 dark:text-slate-200 font-semibold py-3 px-4 rounded-xl active:scale-95 transition-all flex items-center justify-center gap-2 text-xs"
                                         >
                                             <i className="fa-solid fa-calendar-days"></i> Kalendář
@@ -4581,96 +4562,66 @@
                                     </div>
                                 </div>
                             ) : (
-                                <div className="space-y-3.5">
-                                    {weeklyGroups.map(wg => {
-                                        const isCollapsed = collapsedWeeks[wg.weekKey] !== undefined ? collapsedWeeks[wg.weekKey] : isWeekCollapsedDefault(wg);
-                                        return (
-                                            <div key={`week-${wg.weekNum}-${wg.mon.toISOString()}`} id={`week-group-${wg.weekKey}`} className="space-y-2">
-                                                {/* Interactive Collapsible Weekly Header with Subtotals */}
-                                                <button
-                                                    type="button"
-                                                    onClick={() => toggleWeekCollapse(wg.weekKey)}
-                                                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl transition-all active:scale-[0.99] border ${
-                                                        wg.isCurrentWeek
-                                                            ? 'bg-blue-50/80 dark:bg-blue-950/30 border-blue-200/80 dark:border-blue-900/50'
-                                                            : isCollapsed
-                                                                ? 'bg-white dark:bg-[#151B26] border-slate-200/80 dark:border-[#232C3B]'
-                                                                : 'bg-transparent border-transparent hover:bg-white/60 dark:hover:bg-[#151B26]/60'
-                                                    }`}
-                                                >
-                                                    <div className="flex items-center gap-2 min-w-0">
-                                                        <i className={`fa-solid fa-chevron-down text-[10px] text-slate-400 transition-transform duration-300 ease-[cubic-bezier(0.22,1.28,0.36,1)] ${isCollapsed ? '-rotate-90' : 'rotate-0'}`}></i>
-                                                        <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
-                                                            wg.isCurrentWeek
-                                                                ? 'bg-[#007AFF] text-white'
-                                                                : 'bg-white dark:bg-[#1E2636] text-slate-700 dark:text-slate-200 border border-slate-200/70 dark:border-[#2E394B]'
-                                                        }`}>
-                                                            Týden {wg.weekNum}
-                                                        </span>
-                                                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate tabular-nums">
-                                                            {wg.mon.getDate()}. {wg.mon.getMonth() + 1}. – {wg.sun.getDate()}. {wg.sun.getMonth() + 1}.
-                                                        </span>
-                                                        {wg.isCurrentWeek && (
-                                                            <span className="hidden sm:inline-flex text-[10px] font-semibold text-[#007AFF] dark:text-[#0A84FF]">
-                                                                Tento týden
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 bg-white dark:bg-[#151B26] px-2.5 py-0.5 rounded-lg border border-slate-200/70 dark:border-[#232C3B] shrink-0 tabular-nums">
-                                                        <span className="text-[#007AFF] dark:text-[#0A84FF]">{formatHrs(wg.totalMinutes)}</span>
-                                                        <span className="text-slate-300 dark:text-slate-600">·</span>
-                                                        <span className="text-slate-900 dark:text-white font-bold">{Math.round(wg.totalGross).toLocaleString('cs-CZ')} Kč</span>
-                                                    </div>
-                                                </button>
-
-                                                {/* Days/Shifts in Week */}
-                                                <div className="ios-accordion" data-open={!isCollapsed}>
-                                                    <div className="ios-accordion-inner">
-                                                        <div className="space-y-2.5 pt-1">
-                                                            {wg.days.map((item, idx) => {
-                                                                const isItemToday = item.date === todayStr;
-
-                                                                if (item.isOffDay) {
-                                                                    return (
-                                                                        <div key={item.date} className="animate-stagger-in" style={{ '--stagger': idx }}>
-                                                                            <OffDayRow 
-                                                                                rowId={isItemToday ? 'shift-list-today-row' : undefined}
-                                                                                dateStr={item.date}
-                                                                                isItemToday={isItemToday}
-                                                                                holidays={holidays}
-                                                                                month={month}
-                                                                                onOpenEditor={openEditor}
-                                                                            />
-                                                                        </div>
-                                                                    );
-                                                                }
-
-                                                                const s = item;
-                                                                const isRecentlySaved = recentlySavedDate === s.date;
-
-                                                                return (
-                                                                    <div key={s.date} className="animate-stagger-in" style={{ '--stagger': idx }}>
-                                                                        <SwipeableShiftCard 
-                                                                            s={s}
-                                                                            isItemToday={isItemToday}
-                                                                            isRecentlySaved={isRecentlySaved}
-                                                                            monthlyData={monthlyData}
-                                                                            formatHrs={formatHrs}
-                                                                            onOpenEditor={openEditor}
-                                                                            onDeleteShift={deleteShiftByDate}
-                                                                            showOffDaysInList={Boolean(settings.showOffDaysInList)}
-                                                                            holidays={holidays}
-                                                                            month={month}
-                                                                        />
-                                                                    </div>
-                                                                );
-                                                            })}
-                                                        </div>
-                                                    </div>
+                                <div className="space-y-4">
+                                    {weeklyGroups.map(wg => (
+                                        <div key={`week-${wg.weekNum}-${wg.mon.toISOString()}`} id={`week-group-${wg.weekKey}`} className="space-y-2">
+                                            {/* Subtle non-interactive week divider */}
+                                            <div className="flex items-center justify-between px-1.5 pt-1 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                                                <div className="flex items-center gap-1.5 font-medium">
+                                                    <span>{wg.mon.getDate()}. {wg.mon.getMonth() + 1}. – {wg.sun.getDate()}. {wg.sun.getMonth() + 1}.</span>
+                                                    {wg.isCurrentWeek && (
+                                                        <span className="text-[10px] font-semibold text-[#007AFF] dark:text-[#0A84FF]">· Tento týden</span>
+                                                    )}
                                                 </div>
+                                                {wg.totalMinutes > 0 && (
+                                                    <span className="font-medium text-slate-500 dark:text-slate-400">
+                                                        {formatHrs(wg.totalMinutes)} · {Math.round(wg.totalGross).toLocaleString('cs-CZ')} Kč
+                                                    </span>
+                                                )}
                                             </div>
-                                        );
-                                    })}
+
+                                            {/* Flat chronological shift cards */}
+                                            <div className="space-y-2">
+                                                {wg.days.map((item) => {
+                                                    const isItemToday = item.date === todayStr;
+
+                                                    if (item.isOffDay) {
+                                                        return (
+                                                            <OffDayRow 
+                                                                key={item.date}
+                                                                rowId={isItemToday ? 'shift-list-today-row' : undefined}
+                                                                dateStr={item.date}
+                                                                isItemToday={isItemToday}
+                                                                holidays={holidays}
+                                                                month={month}
+                                                                onOpenEditor={openEditor}
+                                                            />
+                                                        );
+                                                    }
+
+                                                    const s = item;
+                                                    const isRecentlySaved = recentlySavedDate === s.date;
+
+                                                    return (
+                                                        <SwipeableShiftCard 
+                                                            key={s.date}
+                                                            rowId={isItemToday ? 'shift-list-today-row' : undefined}
+                                                            s={s}
+                                                            isItemToday={isItemToday}
+                                                            isRecentlySaved={isRecentlySaved}
+                                                            monthlyData={monthlyData}
+                                                            formatHrs={formatHrs}
+                                                            onOpenEditor={openEditor}
+                                                            onDeleteShift={deleteShiftByDate}
+                                                            showOffDaysInList={Boolean(settings.showOffDaysInList)}
+                                                            holidays={holidays}
+                                                            month={month}
+                                                        />
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    ))}
                                 </div>
                             )}
                         </div>
