@@ -1,5 +1,19 @@
 const PROJECT_ID = 'wagetracker-cd4c4';
+const FIREBASE_API_KEY = 'AIzaSyDI-epsVMbb2zD-akr72t5SLDoI6M7ieqY';
 const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents`;
+
+// Obtain a short-lived anonymous Firebase ID token for Firestore REST rules
+async function getAnonymousIdToken() {
+    const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${FIREBASE_API_KEY}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+    });
+    if (!res.ok) throw new Error(`Firebase anonymous auth failed: ${res.status}`);
+    const data = await res.json();
+    if (!data.idToken) throw new Error('Missing idToken from Firebase anonymous auth');
+    return data.idToken;
+}
 
 // Parse Firestore REST API typed value into plain JS value
 function parseFirestoreValue(val) {
@@ -32,20 +46,24 @@ function parseFirestoreDoc(doc) {
     return out;
 }
 
-async function fetchFirestoreDoc(path) {
-    const res = await fetch(`${FIRESTORE_BASE}/${path}`);
+async function fetchFirestoreDoc(path, idToken) {
+    const res = await fetch(`${FIRESTORE_BASE}/${path}`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+    });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`Firestore GET ${path} failed: ${res.status}`);
     const data = await res.json();
     return parseFirestoreDoc(data);
 }
 
-async function fetchAllShifts(pin) {
+async function fetchAllShifts(pin, idToken) {
     const shifts = [];
     let pageToken = '';
     do {
         const url = `${FIRESTORE_BASE}/shifts_${encodeURIComponent(pin)}?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-        const res = await fetch(url);
+        const res = await fetch(url, {
+            headers: { Authorization: `Bearer ${idToken}` },
+        });
         if (res.status === 404) break;
         if (!res.ok) throw new Error(`Firestore list shifts failed: ${res.status}`);
         const data = await res.json();
@@ -220,15 +238,23 @@ function buildIcs(shifts, settings, showEarnings) {
     return lines.map(foldLine).join('\r\n') + '\r\n';
 }
 
-export default async function handler(req, res) {
+module.exports = async function handler(req, res) {
     try {
+        if (req.method === 'OPTIONS') {
+            res.setHeader('Access-Control-Allow-Origin', '*');
+            res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+            res.status(204).end();
+            return;
+        }
+
         const token = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
         if (!token || !/^[a-zA-Z0-9_-]{12,64}$/.test(token)) {
             res.status(400).send('Neplatný nebo chybějící token kalendáře.');
             return;
         }
 
-        const tokenDoc = await fetchFirestoreDoc(`calendar_tokens/${encodeURIComponent(token)}`);
+        const idToken = await getAnonymousIdToken();
+        const tokenDoc = await fetchFirestoreDoc(`calendar_tokens/${encodeURIComponent(token)}`, idToken);
         if (!tokenDoc || !tokenDoc.pin) {
             res.status(404).send('Kalendářový odkaz nebyl nalezen nebo byl zneplatněn.');
             return;
@@ -236,8 +262,8 @@ export default async function handler(req, res) {
 
         const pin = String(tokenDoc.pin);
         const [shifts, settings] = await Promise.all([
-            fetchAllShifts(pin),
-            fetchFirestoreDoc(`settings/${encodeURIComponent(pin)}`),
+            fetchAllShifts(pin, idToken),
+            fetchFirestoreDoc(`settings/${encodeURIComponent(pin)}`, idToken),
         ]);
 
         const showEarnings = tokenDoc.showEarnings !== false && settings?.calendarShowEarnings !== false;
@@ -246,9 +272,16 @@ export default async function handler(req, res) {
         res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
         res.setHeader('Content-Disposition', 'inline; filename="wagetracker-smeny.ics"');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+
+        if (req.method === 'HEAD') {
+            res.status(200).end();
+            return;
+        }
+
         res.status(200).send(icsContent);
     } catch (err) {
         console.error('Calendar feed error:', err);
         res.status(500).send('Chyba při generování kalendáře.');
     }
-}
+};
