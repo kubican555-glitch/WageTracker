@@ -460,6 +460,122 @@
             return palette[Math.abs(hash) % palette.length];
         };
 
+        const SwipeSheet = ({
+            onClose,
+            disabled = false,
+            zIndexClass = 'z-[60]',
+            backdropClass = 'bg-black/40',
+            maxWidthClass = 'sm:max-w-md',
+            maxHeightClass = 'max-h-[90vh]',
+            extraSheetClass = '',
+            asForm = false,
+            onSubmit,
+            children
+        }) => {
+            const [dragY, setDragY] = useState(0);
+            const [isDragging, setIsDragging] = useState(false);
+            const [isClosing, setIsClosing] = useState(false);
+            const dragRef = useRef({ active: false, startY: 0, startTime: 0 });
+            const closeTimerRef = useRef(null);
+
+            useEffect(() => {
+                return () => {
+                    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+                };
+            }, []);
+
+            const triggerDismiss = () => {
+                if (disabled || isClosing) {
+                    setIsDragging(false);
+                    setDragY(0);
+                    return;
+                }
+                setIsDragging(false);
+                setIsClosing(true);
+                closeTimerRef.current = setTimeout(() => {
+                    onClose();
+                }, 180);
+            };
+
+            const onDragStart = (clientY, target) => {
+                if (disabled || isClosing) return;
+                if (target && target.closest && target.closest('button, a, input, select, textarea, [data-no-sheet-drag="true"]')) return;
+                dragRef.current = { active: true, startY: clientY, startTime: Date.now() };
+                setIsDragging(true);
+            };
+
+            const onDragMove = (clientY) => {
+                if (!dragRef.current.active) return;
+                const delta = Math.max(0, clientY - dragRef.current.startY);
+                setDragY(delta);
+            };
+
+            const onDragEnd = () => {
+                if (!dragRef.current.active) return;
+                const elapsed = Math.max(1, Date.now() - dragRef.current.startTime);
+                const velocity = dragY / elapsed;
+                const shouldClose = dragY > 85 || (dragY > 28 && velocity > 0.45);
+                dragRef.current.active = false;
+                if (shouldClose) {
+                    triggerDismiss();
+                } else {
+                    setIsDragging(false);
+                    setDragY(0);
+                }
+            };
+
+            const backdropOpacity = isClosing ? 0 : Math.max(0.2, 1 - dragY / 340);
+            const sheetStyle = isClosing
+                ? { transform: 'translateY(100%)', transition: 'transform 0.18s cubic-bezier(0.32, 0.72, 0, 1)' }
+                : dragY > 0
+                    ? { transform: `translateY(${dragY}px)`, transition: isDragging ? 'none' : 'transform 0.28s cubic-bezier(0.22, 1.28, 0.36, 1)' }
+                    : (!isDragging ? { transition: 'transform 0.28s cubic-bezier(0.22, 1.28, 0.36, 1)' } : undefined);
+
+            const InnerTag = asForm ? 'form' : 'div';
+
+            return (
+                <div
+                    className={`fixed inset-0 ${backdropClass} backdrop-blur-xs ${zIndexClass} flex items-end justify-center sm:items-center sm:p-4 animate-fade-in overscroll-contain`}
+                    style={{ opacity: backdropOpacity, transition: isDragging ? 'none' : 'opacity 0.18s ease' }}
+                    onClick={(e) => { if (e.target === e.currentTarget && !disabled) onClose(); }}
+                    onTouchMove={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                    onWheel={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                >
+                    <InnerTag
+                        onSubmit={asForm ? onSubmit : undefined}
+                        onClick={(e) => e.stopPropagation()}
+                        style={sheetStyle}
+                        className={`bg-white dark:bg-[#151B26] w-full ${maxWidthClass} rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col ${maxHeightClass} animate-slide-up border-t border-slate-200/80 dark:border-[#232C3B] pb-safe overscroll-contain ${extraSheetClass}`}
+                    >
+                        {/* Grabber Handle Zone (drag down to dismiss) */}
+                        <div
+                            onTouchStart={(e) => { if (e.touches.length === 1) onDragStart(e.touches[0].clientY, e.target); }}
+                            onTouchMove={(e) => { if (dragRef.current.active && e.touches.length === 1) { e.preventDefault(); onDragMove(e.touches[0].clientY); } }}
+                            onTouchEnd={onDragEnd}
+                            onTouchCancel={onDragEnd}
+                            onMouseDown={(e) => {
+                                if (e.button !== 0) return;
+                                onDragStart(e.clientY, e.target);
+                                const handleMouseMove = (ev) => onDragMove(ev.clientY);
+                                const handleMouseUp = () => {
+                                    onDragEnd();
+                                    window.removeEventListener('mousemove', handleMouseMove);
+                                    window.removeEventListener('mouseup', handleMouseUp);
+                                };
+                                window.addEventListener('mousemove', handleMouseMove);
+                                window.addEventListener('mouseup', handleMouseUp);
+                            }}
+                            className="w-full pt-1 pb-3 -mt-2 flex items-center justify-center touch-none cursor-grab active:cursor-grabbing shrink-0 sm:hidden"
+                            title="Stáhnout dolů pro zavření"
+                        >
+                            <div className="w-10 h-1 bg-slate-300 dark:bg-[#2A3447] rounded-full"></div>
+                        </div>
+                        {children}
+                    </InnerTag>
+                </div>
+            );
+        };
+
         const AvatarCropModal = ({ imageSrc, onCancel, onConfirm, saving }) => {
             const CROP_SIZE = 240;
             const [imgMeta, setImgMeta] = useState(null); // { width, height, el }
@@ -531,17 +647,14 @@
             const totalScale = baseScale * zoom;
 
             return (
-                <div
-                    className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[70] flex items-end justify-center sm:items-center sm:p-4 animate-fade-in overscroll-contain"
-                    onClick={(e) => { if (e.target === e.currentTarget && !saving) onCancel(); }}
-                    onTouchMove={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
-                    onWheel={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                <SwipeSheet
+                    onClose={onCancel}
+                    disabled={saving}
+                    zIndexClass="z-[70]"
+                    backdropClass="bg-black/60"
+                    maxWidthClass="sm:max-w-sm"
+                    extraSheetClass="items-center"
                 >
-                    <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="bg-white dark:bg-[#151B26] w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col items-center animate-slide-up border-t border-slate-200/80 dark:border-[#232C3B] pb-safe"
-                    >
-                        <div className="w-10 h-1 bg-slate-300 dark:bg-[#2A3447] rounded-full mx-auto mb-3 sm:hidden"></div>
                         <div className="w-full flex items-center justify-between mb-3">
                             <div>
                                 <h3 className="font-semibold text-base text-slate-900 dark:text-white">Upravit výřez profilovky</h3>
@@ -632,8 +745,7 @@
                                 Použít výřez
                             </button>
                         </div>
-                    </div>
-                </div>
+                </SwipeSheet>
             );
         };
 
@@ -6874,20 +6986,14 @@
 
                     {/* --- SHIFT EDITOR MODAL (iOS Bottom Sheet Style) --- */}
                     {editingDate && (
-                        <div 
-                            className="fixed inset-0 bg-black/40 backdrop-blur-xs z-[60] flex items-end justify-center sm:items-center sm:p-4 animate-fade-in overscroll-contain"
-                            onClick={(e) => { if (e.target === e.currentTarget) requestCloseEditor(); }}
-                            onTouchMove={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
-                            onWheel={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                        <SwipeSheet
+                            onClose={requestCloseEditor}
+                            maxWidthClass="sm:max-w-md"
+                            maxHeightClass="max-h-[90vh] sm:max-h-[85vh]"
                         >
-                            <div 
-                                className="bg-white dark:bg-[#151B26] w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col max-h-[90vh] sm:max-h-[85vh] animate-slide-up border-t border-slate-200/80 dark:border-[#232C3B] pb-safe overscroll-contain"
-                                onClick={(e) => e.stopPropagation()}
-                            >
                                 
                                 {/* Bottom sheet handle & Header (pinned top) */}
                                 <div className="shrink-0">
-                                    <div className="w-10 h-1 bg-slate-300 dark:bg-[#2A3447] rounded-full mx-auto mb-3 sm:hidden"></div>
 
                                     {/* Native iOS-style centered date header */}
                                     <div className="relative flex items-center justify-center mb-3 min-h-[2.5rem]">
@@ -7323,8 +7429,7 @@
                                         <i className="fa-solid fa-check text-xs"></i> Uložit
                                     </button>
                                 </div>
-                            </div>
-                        </div>
+                        </SwipeSheet>
                     )}
 
                     {/* --- UNSAVED CHANGES CONFIRMATION MODAL (Apple Style Alert) --- */}
@@ -7391,17 +7496,11 @@
                         const totalShiftGross = s ? (s.gross + uniformPay) : 0;
 
                         return (
-                            <div 
-                                className="fixed inset-0 bg-black/40 backdrop-blur-xs z-[60] flex items-end justify-center sm:items-center sm:p-4 animate-fade-in overscroll-contain"
-                                onClick={(e) => { if (e.target === e.currentTarget) setSelectedDaySummary(null); }}
+                            <SwipeSheet
+                                onClose={() => setSelectedDaySummary(null)}
+                                maxWidthClass="sm:max-w-md"
+                                maxHeightClass="max-h-[88vh]"
                             >
-                                <div 
-                                    className="bg-white dark:bg-[#151B26] w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col max-h-[88vh] animate-slide-up border-t border-slate-200/80 dark:border-[#232C3B] pb-safe overscroll-contain"
-                                    onClick={(e) => e.stopPropagation()}
-                                >
-                                    {/* Bottom sheet handle */}
-                                    <div className="w-10 h-1 bg-slate-300 dark:bg-[#2A3447] rounded-full mx-auto mb-3 sm:hidden"></div>
-
                                     {/* Header */}
                                     <div className="flex items-center justify-between mb-4 shrink-0">
                                         <div className="min-w-0 pr-2">
@@ -7583,26 +7682,19 @@
                                             {s ? 'Upravit směnu' : 'Přidat moji směnu'}
                                         </button>
                                     </div>
-                                </div>
-                            </div>
+                            </SwipeSheet>
                         );
                     })()}
 
                     {/* --- BULK RATE CHANGE MODAL --- */}
                     {showBulkModal && (
-                        <div 
-                            className="fixed inset-0 bg-black/40 backdrop-blur-xs z-[60] flex items-end justify-center sm:items-center sm:p-4 animate-fade-in overscroll-contain"
-                            onClick={(e) => { if (e.target === e.currentTarget) { setShowBulkModal(false); setBulkStatus(''); } }}
-                            onTouchMove={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
-                            onWheel={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                        <SwipeSheet
+                            asForm
+                            onSubmit={handleBulkRateUpdate}
+                            onClose={() => { setShowBulkModal(false); setBulkStatus(''); }}
+                            maxWidthClass="sm:max-w-md"
+                            maxHeightClass="max-h-[92vh]"
                         >
-                            <form 
-                                onSubmit={handleBulkRateUpdate} 
-                                onClick={(e) => e.stopPropagation()} 
-                                className="bg-white dark:bg-[#151B26] w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col max-h-[92vh] animate-slide-up border-t border-slate-200/80 dark:border-[#232C3B] pb-safe overscroll-contain"
-                            >
-                                <div className="w-10 h-1 bg-slate-300 dark:bg-[#2A3447] rounded-full mx-auto mb-4 sm:hidden"></div>
-
                                 <div className="flex justify-between items-center mb-5">
                                     <div>
                                         <h3 className="font-semibold text-lg text-slate-900 dark:text-white">Hromadná změna sazeb</h3>
@@ -7679,25 +7771,16 @@
                                         {bulkLoading ? <i className="fa-solid fa-spinner fa-spin"></i> : <i className="fa-solid fa-check"></i>} Uplatnit
                                     </button>
                                 </div>
-                            </form>
-                        </div>
+                        </SwipeSheet>
                     )}
 
                     {/* --- EXPORT PREHLEDU MODAL (Clean iOS Bottom Sheet) --- */}
                     {showExportModal && (
-                        <div 
-                            className="fixed inset-0 bg-black/40 backdrop-blur-xs z-[60] flex items-end justify-center sm:items-center sm:p-4 animate-fade-in overscroll-contain"
-                            onClick={(e) => { if (e.target === e.currentTarget) setShowExportModal(false); }}
-                            onTouchMove={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
-                            onWheel={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                        <SwipeSheet
+                            onClose={() => setShowExportModal(false)}
+                            maxWidthClass="sm:max-w-lg"
+                            maxHeightClass="max-h-[92vh]"
                         >
-                            <div 
-                                onClick={(e) => e.stopPropagation()} 
-                                className="bg-white dark:bg-[#151B26] w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col max-h-[92vh] animate-slide-up border-t border-slate-200/80 dark:border-[#232C3B] pb-safe overscroll-contain"
-                            >
-                                
-                                {/* Bottom sheet handle for mobile */}
-                                <div className="w-10 h-1 bg-slate-300 dark:bg-[#2A3447] rounded-full mx-auto mb-4 sm:hidden"></div>
 
                                 {/* Modal Header */}
                                 <div className="flex justify-between items-center mb-4">
@@ -7960,8 +8043,7 @@
                                         <i className="fa-regular fa-copy"></i> Zkopírovat do schránky
                                     </button>
                                 </div>
-                            </div>
-                        </div>
+                        </SwipeSheet>
                     )}
 
                     {/* --- SCREENSHOT IMPORT MODAL (Gemini Vision AI) --- */}
@@ -8001,18 +8083,12 @@
                         const mismatchCount = enrichedRows.filter(r => r.weekdayMismatch).length;
 
                         return (
-                            <div 
-                                className="fixed inset-0 bg-black/40 backdrop-blur-xs z-[60] flex items-end justify-center sm:items-center sm:p-4 animate-fade-in overscroll-contain"
-                                onClick={(e) => { if (e.target === e.currentTarget && !importLoading && !importSaving) setShowImportModal(false); }}
-                                onTouchMove={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
-                                onWheel={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                            <SwipeSheet
+                                onClose={() => setShowImportModal(false)}
+                                disabled={importLoading || importSaving}
+                                maxWidthClass="sm:max-w-md"
+                                maxHeightClass="max-h-[92vh]"
                             >
-                                <div 
-                                    onClick={(e) => e.stopPropagation()} 
-                                    className="bg-white dark:bg-[#151B26] w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col max-h-[92vh] animate-slide-up border-t border-slate-200/80 dark:border-[#232C3B] pb-safe overscroll-contain"
-                                >
-                                    <div className="w-10 h-1 bg-slate-300 dark:bg-[#2A3447] rounded-full mx-auto mb-3 sm:hidden"></div>
-
                                     {/* Header */}
                                     <div className="flex justify-between items-center mb-3.5 shrink-0">
                                         <div className="flex items-center gap-2.5">
@@ -8328,8 +8404,7 @@
                                             </button>
                                         )}
                                     </div>
-                                </div>
-                            </div>
+                            </SwipeSheet>
                         );
                     })()}
 
@@ -8358,18 +8433,11 @@
                             });
 
                         return (
-                            <div 
-                                className="fixed inset-0 bg-black/40 backdrop-blur-xs z-[60] flex items-end justify-center sm:items-center sm:p-4 animate-fade-in overscroll-contain"
-                                onClick={(e) => { if (e.target === e.currentTarget) { setShowPeersModal(false); setEditingPeerPin(null); setSelectedPeerPin(null); } }}
-                                onTouchMove={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
-                                onWheel={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
+                            <SwipeSheet
+                                onClose={() => { setShowPeersModal(false); setEditingPeerPin(null); setSelectedPeerPin(null); }}
+                                maxWidthClass="sm:max-w-md"
+                                maxHeightClass="max-h-[88vh]"
                             >
-                                <div 
-                                    onClick={(e) => e.stopPropagation()} 
-                                    className="bg-white dark:bg-[#151B26] w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col max-h-[88vh] animate-slide-up border-t border-slate-200/80 dark:border-[#232C3B] pb-safe overscroll-contain"
-                                >
-                                    <div className="w-10 h-1 bg-slate-300 dark:bg-[#2A3447] rounded-full mx-auto mb-3 sm:hidden"></div>
-
                                     {selectedPeer ? (
                                         /* --- SUB-VIEW: PEER DETAIL & SHARED SHIFTS --- */
                                         <>
@@ -8746,8 +8814,7 @@
                                     </div>
                                         </>
                                     )}
-                                </div>
-                            </div>
+                            </SwipeSheet>
                         );
                     })()}
                     {/* --- AVATAR CROP MODAL (IG / FB style) --- */}
