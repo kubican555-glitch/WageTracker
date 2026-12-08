@@ -133,20 +133,19 @@
         }
 
         @keyframes tabEnter {
-            from { transform: translateY(8px); opacity: 0.35; }
+            from { transform: translateY(6px); opacity: 0.85; }
             to { transform: translateY(0); opacity: 1; }
         }
         .animate-tab-enter {
-            animation: tabEnter 0.22s var(--ease-ios) both;
+            animation: tabEnter 0.18s var(--ease-ios) both;
         }
 
         @keyframes staggerIn {
-            from { opacity: 0; }
+            from { opacity: 0.9; }
             to { opacity: 1; }
         }
         .animate-stagger-in {
-            animation: staggerIn 0.22s var(--ease-ios) both;
-            animation-delay: calc(min(var(--stagger, 0), 5) * 16ms);
+            animation: staggerIn 0.16s var(--ease-ios) both;
         }
 
         @keyframes barGrow {
@@ -303,18 +302,18 @@
 
         /* Swipe Month & Tab Continuous Block Transitions */
         @keyframes slideInFromRight {
-            0% { transform: translateX(28px); opacity: 0; }
+            0% { transform: translateX(18px); opacity: 0.88; }
             100% { transform: translateX(0); opacity: 1; }
         }
         @keyframes slideInFromLeft {
-            0% { transform: translateX(-28px); opacity: 0; }
+            0% { transform: translateX(-18px); opacity: 0.88; }
             100% { transform: translateX(0); opacity: 1; }
         }
         .animate-month-slide-left {
-            animation: slideInFromRight 0.24s cubic-bezier(0.25, 1, 0.5, 1) both;
+            animation: slideInFromRight 0.2s cubic-bezier(0.25, 1, 0.5, 1) both;
         }
         .animate-month-slide-right {
-            animation: slideInFromLeft 0.24s cubic-bezier(0.25, 1, 0.5, 1) both;
+            animation: slideInFromLeft 0.2s cubic-bezier(0.25, 1, 0.5, 1) both;
         }
 
         /* Modern CSS View Transitions API Styling */
