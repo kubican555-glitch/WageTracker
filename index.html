@@ -1216,7 +1216,10 @@
             const [importTargetMonth, setImportTargetMonth] = useState(new Date().getMonth());
             const [importRate, setImportRate] = useState('');
             const [importContract, setImportContract] = useState('HPP');
+            const [isGlobalDragging, setIsGlobalDragging] = useState(false);
             const importFileInputRef = useRef(null);
+            const dragCounterRef = useRef(0);
+            const quickImportRef = useRef(null);
             const [exportFormat, setExportFormat] = useState('text'); // 'text' | 'compact' | 'csv'
             const [exportConfig, setExportConfig] = useState({
                 includeHeader: true,
@@ -2141,8 +2144,11 @@
                 if (importFileInputRef.current) importFileInputRef.current.value = '';
             };
 
-            const handleAnalyzeScreenshots = async () => {
-                if (importImages.length === 0 || importLoading) return;
+            const handleAnalyzeScreenshots = async (overrideImages = null, overrideYear = null, overrideMonth = null) => {
+                const imgsToUse = Array.isArray(overrideImages) ? overrideImages : importImages;
+                const yHint = overrideYear !== null ? overrideYear : importTargetYear;
+                const mHint = overrideMonth !== null ? overrideMonth : importTargetMonth;
+                if (imgsToUse.length === 0 || importLoading) return;
                 setImportLoading(true);
                 setImportError('');
                 try {
@@ -2150,9 +2156,9 @@
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
-                            images: importImages.map(i => ({ data: i.data, mimeType: i.mimeType })),
-                            hintYear: importTargetYear,
-                            hintMonth: importTargetMonth + 1
+                            images: imgsToUse.map(i => ({ data: i.data, mimeType: i.mimeType })),
+                            hintYear: yHint,
+                            hintMonth: mHint + 1
                         })
                     });
                     const payload = await res.json().catch(() => ({}));
@@ -2168,22 +2174,22 @@
                     }
 
                     // Auto-detekce nejlepšího měsíce podle dnů v týdnu (např. "5 So", "6 Ne")
-                    let bestY = payload.detectedYear || importTargetYear;
-                    let bestM = payload.detectedMonth ? (payload.detectedMonth - 1) : importTargetMonth;
+                    let bestY = payload.detectedYear || yHint;
+                    let bestM = payload.detectedMonth ? (payload.detectedMonth - 1) : mHint;
 
                     if (!payload.detectedMonth) {
                         const withWeekday = rawShifts.filter(s => czechWeekdayToJsDay(s.weekday) !== -1);
                         if (withWeekday.length > 0) {
                             const candidates = [];
                             for (let offset = -2; offset <= 3; offset++) {
-                                const dCand = new Date(importTargetYear, importTargetMonth + offset, 1);
+                                const dCand = new Date(yHint, mHint + offset, 1);
                                 candidates.push({ y: dCand.getFullYear(), m: dCand.getMonth(), isView: offset === 0 });
                             }
                             const nowD = new Date();
                             candidates.push({ y: nowD.getFullYear(), m: nowD.getMonth(), isView: false });
 
                             let bestScore = -1;
-                            let bestCand = { y: importTargetYear, m: importTargetMonth, isView: true };
+                            let bestCand = { y: yHint, m: mHint, isView: true };
                             candidates.forEach(c => {
                                 const daysInCand = new Date(c.y, c.m + 1, 0).getDate();
                                 let score = 0;
@@ -2239,6 +2245,151 @@
                 }
                 setImportLoading(false);
             };
+
+            // Rychlé vložení obrázků odkudkoliv (přetažením nebo vložením ze schránky)
+            const handleQuickImportFiles = async (fileList, autoAnalyze = true) => {
+                const files = Array.from(fileList || []).filter(f => f && ((f.type && f.type.startsWith('image/')) || /\.(png|jpe?g|webp|heic)$/i.test(f.name || '')));
+                if (files.length === 0) return;
+                try {
+                    const compressed = await Promise.all(files.slice(0, 8).map(compressImageForAi));
+                    if (!showImportModal) {
+                        setImportRows([]);
+                        setImportError('');
+                        setImportSaving(false);
+                        setImportTargetYear(year);
+                        setImportTargetMonth(month);
+                        setImportRate(String(settings.defaultRate || 180));
+                        setImportContract(settings.defaultContract || 'HPP');
+                        setImportImages(compressed);
+                        setShowImportModal(true);
+                        if (autoAnalyze) {
+                            await handleAnalyzeScreenshots(compressed, year, month);
+                        }
+                    } else if (importRows.length === 0) {
+                        setImportError('');
+                        setImportImages(prev => [...prev, ...compressed].slice(0, 8));
+                    } else {
+                        setImportRows([]);
+                        setImportError('');
+                        setImportImages(compressed);
+                        if (autoAnalyze) {
+                            await handleAnalyzeScreenshots(compressed, importTargetYear, importTargetMonth);
+                        }
+                    }
+                } catch (err) {
+                    setImportError('Nepodařilo se načíst vložený screenshot.');
+                    setShowImportModal(true);
+                }
+            };
+
+            const handlePasteFromClipboardButton = async () => {
+                if (!navigator.clipboard || !navigator.clipboard.read) {
+                    showToast('Na tomto zařízení použij vložení přes schránku / Přetáhni obrázek');
+                    return;
+                }
+                try {
+                    const items = await navigator.clipboard.read();
+                    const imgFiles = [];
+                    for (const item of items) {
+                        const imgType = item.types.find(t => t.startsWith('image/'));
+                        if (imgType) {
+                            const blob = await item.getType(imgType);
+                            imgFiles.push(new File([blob], `clipboard-${Date.now()}.png`, { type: imgType }));
+                        }
+                    }
+                    if (imgFiles.length === 0) {
+                        showToast('Ve schránce není žádný obrázek');
+                        return;
+                    }
+                    await handleQuickImportFiles(imgFiles, true);
+                } catch (err) {
+                    console.error('Clipboard read error:', err);
+                    showToast('Nepodařilo se přečíst schránku (povol vložení v prohlížeči)');
+                }
+            };
+
+            quickImportRef.current = handleQuickImportFiles;
+
+            useEffect(() => {
+                if (!activePin) return;
+
+                const hasDragFiles = (e) => {
+                    const dt = e.dataTransfer;
+                    if (!dt) return false;
+                    if (dt.types && Array.from(dt.types).some(t => t === 'Files' || t === 'public.image' || t.startsWith('image/'))) return true;
+                    return dt.files && dt.files.length > 0;
+                };
+
+                const onDragEnter = (e) => {
+                    if (!hasDragFiles(e)) return;
+                    e.preventDefault();
+                    dragCounterRef.current += 1;
+                    setIsGlobalDragging(true);
+                };
+
+                const onDragOver = (e) => {
+                    if (!hasDragFiles(e)) return;
+                    e.preventDefault();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+                };
+
+                const onDragLeave = (e) => {
+                    if (!hasDragFiles(e)) return;
+                    e.preventDefault();
+                    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+                    if (dragCounterRef.current === 0) setIsGlobalDragging(false);
+                };
+
+                const onDrop = (e) => {
+                    const files = [];
+                    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+                        files.push(...Array.from(e.dataTransfer.files));
+                    } else if (e.dataTransfer?.items) {
+                        for (const item of Array.from(e.dataTransfer.items)) {
+                            if (item.kind === 'file') {
+                                const f = item.getAsFile();
+                                if (f) files.push(f);
+                            }
+                        }
+                    }
+                    dragCounterRef.current = 0;
+                    setIsGlobalDragging(false);
+                    const imgFiles = files.filter(f => (f.type && f.type.startsWith('image/')) || /\.(png|jpe?g|webp|heic)$/i.test(f.name || ''));
+                    if (imgFiles.length > 0) {
+                        e.preventDefault();
+                        if (quickImportRef.current) quickImportRef.current(imgFiles, true);
+                    }
+                };
+
+                const onPaste = (e) => {
+                    const items = e.clipboardData?.items;
+                    if (!items) return;
+                    const imgFiles = [];
+                    for (const item of Array.from(items)) {
+                        if (item.type && item.type.startsWith('image/')) {
+                            const f = item.getAsFile();
+                            if (f) imgFiles.push(f);
+                        }
+                    }
+                    if (imgFiles.length > 0) {
+                        e.preventDefault();
+                        if (quickImportRef.current) quickImportRef.current(imgFiles, true);
+                    }
+                };
+
+                window.addEventListener('dragenter', onDragEnter);
+                window.addEventListener('dragover', onDragOver);
+                window.addEventListener('dragleave', onDragLeave);
+                window.addEventListener('drop', onDrop);
+                window.addEventListener('paste', onPaste);
+                return () => {
+                    window.removeEventListener('dragenter', onDragEnter);
+                    window.removeEventListener('dragover', onDragOver);
+                    window.removeEventListener('dragleave', onDragLeave);
+                    window.removeEventListener('drop', onDrop);
+                    window.removeEventListener('paste', onPaste);
+                };
+            }, [activePin]);
 
             const handleSaveImportedShifts = async () => {
                 if (!activePin || importSaving) return;
@@ -3346,6 +3497,19 @@
             return (
                 <div className="max-w-md mx-auto min-h-screen p-4 pb-36">
                     <Toast message={toastMessage} />
+
+                    {/* Global Drag & Drop Overlay */}
+                    {isGlobalDragging && (
+                        <div className="fixed inset-0 z-[100] bg-blue-600/90 dark:bg-slate-950/90 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center text-white animate-fade-in pointer-events-none">
+                            <div className="w-24 h-24 rounded-[2rem] bg-white/15 border-2 border-dashed border-white/60 flex items-center justify-center mb-5 shadow-2xl">
+                                <i className="fa-solid fa-camera text-4xl"></i>
+                            </div>
+                            <h2 className="text-xl font-black tracking-tight">Pusť screenshot směn</h2>
+                            <p className="text-xs text-blue-100 mt-1.5 max-w-xs font-medium">
+                                AI okamžitě rozpozná dny a časy směn a připraví je k uložení.
+                            </p>
+                        </div>
+                    )}
 
                     {/* --- App Header --- */}
                     <header className="flex justify-between items-center mb-4 pt-1 px-1">
@@ -7101,21 +7265,33 @@
                                         {importRows.length === 0 ? (
                                             /* KROK 1: Výběr a analýza screenshotů */
                                             <div className="space-y-3.5">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => importFileInputRef.current && importFileInputRef.current.click()}
-                                                    className="w-full border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-blue-500 dark:hover:border-blue-500 bg-slate-50/70 dark:bg-slate-900/60 rounded-3xl p-6 text-center transition-all active:scale-[0.99] group cursor-pointer"
-                                                >
-                                                    <div className="w-12 h-12 rounded-2xl bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto mb-3 group-hover:scale-105 transition-transform">
-                                                        <i className="fa-solid fa-images text-lg"></i>
-                                                    </div>
-                                                    <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
-                                                        {importImages.length === 0 ? 'Vybrat screenshoty z galerie' : `Přidat další screenshot (${importImages.length}/8)`}
-                                                    </p>
-                                                    <p className="text-[10px] text-slate-400 mt-1 leading-relaxed">
-                                                        Můžeš vybrat i více screenshotů najednou (např. celý měsíc z next.mymcd.eu).
-                                                    </p>
-                                                </button>
+                                                <div className="grid grid-cols-1 gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => importFileInputRef.current && importFileInputRef.current.click()}
+                                                        className="w-full border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-blue-500 dark:hover:border-blue-500 bg-slate-50/70 dark:bg-slate-900/60 rounded-3xl p-5 text-center transition-all active:scale-[0.99] group cursor-pointer"
+                                                    >
+                                                        <div className="w-11 h-11 rounded-2xl bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto mb-2.5 group-hover:scale-105 transition-transform">
+                                                            <i className="fa-solid fa-images text-lg"></i>
+                                                        </div>
+                                                        <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                                                            {importImages.length === 0 ? 'Vybrat screenshoty z galerie' : `Přidat další screenshot (${importImages.length}/8)`}
+                                                        </p>
+                                                        <p className="text-[10px] text-slate-400 mt-1 leading-relaxed">
+                                                            Nebo screenshot přetáhni kamkoliv do aplikace či vlož ze schránky (⌘V).
+                                                        </p>
+                                                    </button>
+
+                                                    <button
+                                                        type="button"
+                                                        onClick={handlePasteFromClipboardButton}
+                                                        disabled={importLoading}
+                                                        className="w-full py-2.5 px-4 rounded-2xl bg-slate-100 dark:bg-slate-900 hover:bg-slate-200/80 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-2 active:scale-95 transition-all disabled:opacity-50"
+                                                    >
+                                                        <i className="fa-regular fa-clipboard text-blue-500"></i>
+                                                        <span>Vložit screenshot ze schránky</span>
+                                                    </button>
+                                                </div>
 
                                                 {importImages.length > 0 && (
                                                     <div className="space-y-2">
@@ -7333,7 +7509,7 @@
                                             <button
                                                 type="button"
                                                 disabled={importImages.length === 0 || importLoading}
-                                                onClick={handleAnalyzeScreenshots}
+                                                onClick={() => handleAnalyzeScreenshots()}
                                                 className="flex-1 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50 text-white font-bold py-3.5 rounded-2xl shadow-lg shadow-blue-500/25 active:scale-95 transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-wider"
                                             >
                                                 {importLoading ? (
