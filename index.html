@@ -1510,9 +1510,21 @@
             const [statsHeatmapView, setStatsHeatmapView] = useState('month'); // 'month' | 'year'
             const [statsSelectedDay, setStatsSelectedDay] = useState(null);
 
-            // Colleagues / Peers state
-            const [allProfiles, setAllProfiles] = useState([]);
-            const [peerShifts, setPeerShifts] = useState({});
+            // Colleagues / Peers state (hydrated from localStorage for instant render)
+            const [allProfiles, setAllProfiles] = useState(() => {
+                try {
+                    const cached = localStorage.getItem('wt-cache-profiles');
+                    return cached ? JSON.parse(cached) : [];
+                } catch { return []; }
+            });
+            const [peerShifts, setPeerShifts] = useState(() => {
+                try {
+                    const pin = localStorage.getItem('wage-tracker-pin');
+                    if (!pin) return {};
+                    const cached = localStorage.getItem(`wt-cache-peer-shifts-${pin}`);
+                    return cached ? JSON.parse(cached) : {};
+                } catch { return {}; }
+            });
             const [showPeersModal, setShowPeersModal] = useState(false);
             const [peersSearch, setPeersSearch] = useState('');
             const [peersAdminMode, setPeersAdminMode] = useState(false);
@@ -1601,7 +1613,15 @@
                     '2025-Q1': 145.00, '2025-Q2': 145.00, '2025-Q3': 145.00, '2025-Q4': 145.00,
                     '2026-Q1': 150.00, '2026-Q2': 150.00, '2026-Q3': 150.00, '2026-Q4': 150.00
                 },
-                useAverageForPremiums: true  
+                useAverageForPremiums: true,
+                starredPeers: (() => {
+                    try {
+                        const pin = localStorage.getItem('wage-tracker-pin');
+                        if (!pin) return [];
+                        const cached = localStorage.getItem(`wt-cache-starred-${pin}`);
+                        return cached ? JSON.parse(cached) : [];
+                    } catch { return []; }
+                })()
             });
 
             const contractLabels = { 'HPP': 'Pracovní poměr (HPP)', 'DPČ': 'Dohoda DPČ', 'DPP': 'Dohoda DPP' };
@@ -1676,18 +1696,69 @@
                 auth.signInAnonymously().then(async () => {
                     if (activePin) {
                         try {
-                            const [pSnap, sSnap] = await Promise.all([
+                            const [pSnap, sSnap, initialShiftsSnap, allProfilesSnap] = await Promise.all([
                                 db.collection('profiles').doc(activePin).get(),
-                                db.collection('settings').doc(activePin).get()
+                                db.collection('settings').doc(activePin).get(),
+                                db.collection(`shifts_${activePin}`).get(),
+                                db.collection('profiles').get()
                             ]);
                             if (pSnap.exists) setProfileName(`${pSnap.data().firstName} ${pSnap.data().lastName}`);
-                            if (sSnap.exists) setSettings(prev => ({ ...prev, ...sSnap.data() }));
+                            const loadedSettings = sSnap.exists ? sSnap.data() : {};
+                            if (sSnap.exists) {
+                                setSettings(prev => ({ ...prev, ...loadedSettings }));
+                                try {
+                                    localStorage.setItem(`wt-cache-starred-${activePin}`, JSON.stringify(Array.isArray(loadedSettings.starredPeers) ? loadedSettings.starredPeers : []));
+                                } catch {}
+                            }
 
-                            // Initial one-time get for shifts so the app never shows empty before first render
-                            const initialShiftsSnap = await db.collection(`shifts_${activePin}`).get();
                             const initialData = {};
                             initialShiftsSnap.forEach(d => { initialData[d.id] = d.data(); });
                             setShifts(initialData);
+
+                            const loadedProfiles = [];
+                            const profileByPin = {};
+                            allProfilesSnap.forEach(d => {
+                                const data = d.data() || {};
+                                const prof = {
+                                    pin: d.id,
+                                    firstName: data.firstName || '',
+                                    lastName: data.lastName || '',
+                                    name: getProfileFullName(data),
+                                    avatar: data.avatar || '',
+                                    shareShifts: data.shareShifts !== false,
+                                    hiddenFromDirectory: Boolean(data.hiddenFromDirectory),
+                                    isAdmin: Boolean(data.isAdmin)
+                                };
+                                loadedProfiles.push(prof);
+                                profileByPin[d.id] = prof;
+                            });
+                            setAllProfiles(loadedProfiles);
+                            try { localStorage.setItem('wt-cache-profiles', JSON.stringify(loadedProfiles)); } catch {}
+
+                            const starredList = Array.isArray(loadedSettings.starredPeers) ? loadedSettings.starredPeers : [];
+                            const validStarred = starredList.filter(pin => {
+                                if (!pin || pin === activePin) return false;
+                                const p = profileByPin[pin];
+                                return p && p.shareShifts !== false && !p.hiddenFromDirectory;
+                            });
+                            if (validStarred.length > 0) {
+                                const peerSnaps = await Promise.all(
+                                    validStarred.map(pin => db.collection(`shifts_${pin}`).get())
+                                );
+                                const initialPeerShifts = {};
+                                validStarred.forEach((pin, idx) => {
+                                    const safeShifts = {};
+                                    peerSnaps[idx].forEach(d => {
+                                        const data = d.data();
+                                        if (data && data.type === 'work' && data.raw) {
+                                            safeShifts[d.id] = { raw: data.raw };
+                                        }
+                                    });
+                                    initialPeerShifts[pin] = safeShifts;
+                                });
+                                setPeerShifts(initialPeerShifts);
+                                try { localStorage.setItem(`wt-cache-peer-shifts-${activePin}`, JSON.stringify(initialPeerShifts)); } catch {}
+                            }
 
                             // Real-time snapshot listener for subsequent updates
                             db.collection(`shifts_${activePin}`).onSnapshot(snap => {
@@ -1744,6 +1815,7 @@
                         });
                     });
                     setAllProfiles(list);
+                    try { localStorage.setItem('wt-cache-profiles', JSON.stringify(list)); } catch {}
                     const me = list.find(p => p.pin === activePin);
                     if (me && me.name) setProfileName(me.name);
                 }, err => {
@@ -1790,7 +1862,11 @@
                                 safeShifts[d.id] = { raw: data.raw };
                             }
                         });
-                        setPeerShifts(prev => ({ ...prev, [peerPin]: safeShifts }));
+                        setPeerShifts(prev => {
+                            const next = { ...prev, [peerPin]: safeShifts };
+                            try { localStorage.setItem(`wt-cache-peer-shifts-${activePin}`, JSON.stringify(next)); } catch {}
+                            return next;
+                        });
                     }, err => {
                         console.error(`Peer shifts listener error (${peerPin}):`, err);
                     });
@@ -1856,6 +1932,7 @@
                     ? starredPeers.filter(p => p !== peerPin)
                     : [...starredPeers, peerPin];
                 saveSettings({ ...settings, starredPeers: nextStarred });
+                try { localStorage.setItem(`wt-cache-starred-${activePin}`, JSON.stringify(nextStarred)); } catch {}
                 const target = allProfiles.find(p => p.pin === peerPin);
                 if (target) {
                     showToast(exists ? `Odebráno sledování: ${target.name}` : `Sleduješ směny: ${target.name}`);
