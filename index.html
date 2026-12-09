@@ -460,6 +460,21 @@
             return palette[Math.abs(hash) % palette.length];
         };
 
+        const SwipeSheetDismissContext = React.createContext(null);
+
+        const SheetCloseButton = ({
+            disabled = false,
+            className = 'w-8 h-8 bg-slate-100 dark:bg-[#1E2636] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-90 transition-transform disabled:opacity-40',
+            iconClassName = 'text-sm'
+        }) => {
+            const dismiss = React.useContext(SwipeSheetDismissContext);
+            return (
+                <button type="button" disabled={disabled} onClick={dismiss} className={className} aria-label="Zavřít">
+                    <i className={`fa-solid fa-xmark ${iconClassName}`}></i>
+                </button>
+            );
+        };
+
         const SwipeSheet = ({
             onClose,
             disabled = false,
@@ -582,7 +597,9 @@
                         >
                             <div className="w-10 h-1 bg-slate-300 dark:bg-[#2A3447] rounded-full"></div>
                         </div>
-                        {children}
+                        <SwipeSheetDismissContext.Provider value={triggerDismiss}>
+                            {children}
+                        </SwipeSheetDismissContext.Provider>
                     </InnerTag>
                 </div>
             );
@@ -672,14 +689,7 @@
                                 <h3 className="font-semibold text-base text-slate-900 dark:text-white">Upravit výřez profilovky</h3>
                                 <p className="text-[11px] text-slate-400">Posunuj prstem a přibližuj posuvníkem</p>
                             </div>
-                            <button
-                                type="button"
-                                disabled={saving}
-                                onClick={onCancel}
-                                className="w-8 h-8 bg-slate-100 dark:bg-[#1E2636] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-90"
-                            >
-                                <i className="fa-solid fa-xmark text-sm"></i>
-                            </button>
+                            <SheetCloseButton disabled={saving} />
                         </div>
 
                         {/* Interactive square viewport with circular mask */}
@@ -7627,14 +7637,7 @@
                                                 {!s ? 'Volný den' : s.type === 'vacation' ? 'Dovolená' : s.type === 'sick' ? 'Nemocenská' : (contractLabels[s.contractType] || s.contractType || 'Pracovní směna')}
                                             </p>
                                         </div>
-                                        <button 
-                                            type="button" 
-                                            onClick={() => setSelectedDaySummary(null)} 
-                                            className="w-8 h-8 bg-slate-100 dark:bg-[#1E2636] hover:bg-slate-200 dark:hover:bg-[#2A3447] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-90 transition-all shrink-0"
-                                            title="Zavřít"
-                                        >
-                                            <i className="fa-solid fa-xmark text-sm"></i>
-                                        </button>
+                                        <SheetCloseButton className="w-8 h-8 bg-slate-100 dark:bg-[#1E2636] hover:bg-slate-200 dark:hover:bg-[#2A3447] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-90 transition-all shrink-0" />
                                     </div>
 
                                     <div className="overflow-y-auto space-y-3.5 pr-0.5">
@@ -7809,13 +7812,7 @@
                                         <h3 className="font-semibold text-lg text-slate-900 dark:text-white">Hromadná změna sazeb</h3>
                                         <p className="text-xs text-slate-400 font-medium mt-0.5">Uplatnit na tento měsíc</p>
                                     </div>
-                                    <button 
-                                        type="button" 
-                                        onClick={() => { setShowBulkModal(false); setBulkStatus(''); }} 
-                                        className="w-8 h-8 bg-slate-100 dark:bg-[#1E2636] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-90 transition-transform"
-                                    >
-                                        <i className="fa-solid fa-xmark text-sm"></i>
-                                    </button>
+                                    <SheetCloseButton />
                                 </div>
                                 <div className="space-y-3.5">
                                     <div>
@@ -7901,12 +7898,7 @@
                                             {new Intl.DateTimeFormat('cs-CZ', { month: 'long', year: 'numeric' }).format(currentDate)}
                                         </p>
                                     </div>
-                                    <button 
-                                        onClick={() => setShowExportModal(false)} 
-                                        className="w-8 h-8 bg-slate-100 dark:bg-[#1E2636] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-90 transition-transform"
-                                    >
-                                        <i className="fa-solid fa-xmark text-sm"></i>
-                                    </button>
+                                    <SheetCloseButton />
                                 </div>
 
                                 {/* Scrollable content */}
@@ -8209,14 +8201,7 @@
                                                 <p className="text-[11px] text-slate-400 font-medium">Rozpoznání rozvrhu směn pomocí AI</p>
                                             </div>
                                         </div>
-                                        <button 
-                                            type="button"
-                                            disabled={importLoading || importSaving}
-                                            onClick={() => setShowImportModal(false)} 
-                                            className="w-8 h-8 bg-slate-100 dark:bg-[#1E2636] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-90 transition-transform disabled:opacity-40"
-                                        >
-                                            <i className="fa-solid fa-xmark text-sm"></i>
-                                        </button>
+                                        <SheetCloseButton disabled={importLoading || importSaving} />
                                     </div>
 
                                     {/* Scrollable Body */}
@@ -8559,13 +8544,7 @@
                                                     <i className="fa-solid fa-chevron-left text-[11px]"></i>
                                                     <span>Kolegové</span>
                                                 </button>
-                                                <button 
-                                                    type="button"
-                                                    onClick={() => { setShowPeersModal(false); setEditingPeerPin(null); setSelectedPeerPin(null); }} 
-                                                    className="w-8 h-8 bg-slate-100 dark:bg-[#1E2636] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-90 transition-transform"
-                                                >
-                                                    <i className="fa-solid fa-xmark text-sm"></i>
-                                                </button>
+                                                <SheetCloseButton />
                                             </div>
 
                                             <div className="flex items-center gap-3.5 mb-4 shrink-0">
@@ -8718,13 +8697,7 @@
                                                     <span>Admin</span>
                                                 </button>
                                             )}
-                                            <button 
-                                                type="button"
-                                                onClick={() => { setShowPeersModal(false); setEditingPeerPin(null); setSelectedPeerPin(null); }} 
-                                                className="w-8 h-8 bg-slate-100 dark:bg-[#1E2636] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 active:scale-90 transition-transform"
-                                            >
-                                                <i className="fa-solid fa-xmark text-sm"></i>
-                                            </button>
+                                            <SheetCloseButton />
                                         </div>
                                     </div>
 
