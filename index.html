@@ -939,6 +939,7 @@
                     const newPin = Math.floor(10000000 + Math.random() * 90000000).toString();
                     const profile = { firstName: firstName.trim(), lastName: lastName.trim(), pin: newPin, shareShifts: false, createdAt: new Date().toISOString() };
                     await db.collection('profiles').doc(newPin).set(profile);
+                    localStorage.setItem('wt-terms-accepted-version', '2026-12-09');
                     setGeneratedId(newPin); setView('success');
                 } catch (err) { setError('Chyba při registraci.'); }
                 setLoading(false);
@@ -1719,6 +1720,14 @@
             const [deleteAccountLoading, setDeleteAccountLoading] = useState(false);
 
             const APP_VERSION = '2.4';
+            const TERMS_VERSION = '2026-12-09';
+            const [termsAccepted, setTermsAccepted] = useState(() => localStorage.getItem('wt-terms-accepted-version') === TERMS_VERSION);
+            const [termsModalChecked, setTermsModalChecked] = useState(false);
+            const handleAcceptTerms = () => {
+                if (!termsModalChecked) return;
+                localStorage.setItem('wt-terms-accepted-version', TERMS_VERSION);
+                setTermsAccepted(true);
+            };
             const PATCH_NOTES = [
                 { icon: 'fa-wand-magic-sparkles', title: 'Čistý iOS vzhled & gesta', text: 'Nový Cool Gray kabát, plynulé přechody záložek a stažení oken dolů za horní proužek.' },
                 { icon: 'fa-users', title: 'Kolegové v kalendáři', text: 'Sleduj vybrané kolegy hvězdičkou, nahraj si profilovku s výřezem a sleduj společné směny.' },
@@ -8951,6 +8960,47 @@
                                         Zrušit
                                     </button>
                                 </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* --- MANDATORY TERMS / PRIVACY CONSENT MODAL --- */}
+                    {!isInitializing && activePin && !globalError && !termsAccepted && (
+                        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[80] flex items-center justify-center p-4 animate-fade-in">
+                            <div className="bg-white dark:bg-[#151B26] border border-slate-200/80 dark:border-[#232C3B] rounded-2xl p-5 sm:p-6 w-full max-w-sm max-h-[85dvh] overflow-y-auto shadow-2xl animate-scale-in">
+                                <div className="flex items-center gap-3 mb-4">
+                                    <div className="w-10 h-10 rounded-xl bg-[#007AFF] text-white flex items-center justify-center shrink-0">
+                                        <i className="fa-solid fa-shield-halved text-base"></i>
+                                    </div>
+                                    <div>
+                                        <h3 className="text-base font-bold text-slate-900 dark:text-white leading-tight">Důležité upozornění</h3>
+                                        <p className="text-[11px] text-slate-400 font-medium">Podmínky používání a soukromí</p>
+                                    </div>
+                                </div>
+                                <div className="space-y-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed mb-4">
+                                    <p>• Výpočty mzdy jsou <strong>orientační</strong> a nenahrazují oficiální výplatní pásku.</p>
+                                    <p>• Tvé jméno je v seznamu kolegů; sdílení časů směn je ve výchozím stavu <strong>vypnuté</strong> (můžeš si ho zapnout v Nastavení).</p>
+                                    <p>• Správce aplikace (<strong>Jakub Špičák</strong>) má technický přístup k databázi (uložené směny, hodiny, mzda, ID/PIN) — nepoužívej stejný PIN jako do banky.</p>
+                                </div>
+                                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#F6F8FB] dark:bg-[#10151F] border border-slate-200/70 dark:border-[#232C3B] cursor-pointer mb-4">
+                                    <input
+                                        type="checkbox"
+                                        checked={termsModalChecked}
+                                        onChange={e => setTermsModalChecked(e.target.checked)}
+                                        className="mt-0.5 w-4 h-4 accent-[#007AFF] rounded shrink-0"
+                                    />
+                                    <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200 leading-snug">
+                                        Jsem s tímto seznámen(a) a souhlasím s podmínkami používání aplikace.
+                                    </span>
+                                </label>
+                                <button
+                                    type="button"
+                                    disabled={!termsModalChecked}
+                                    onClick={handleAcceptTerms}
+                                    className={`w-full py-3 font-semibold text-xs rounded-xl transition-all ${termsModalChecked ? 'bg-[#007AFF] hover:bg-[#0066D6] text-white active:scale-[0.98]' : 'bg-slate-200 dark:bg-[#232C3B] text-slate-400 dark:text-slate-500 cursor-not-allowed'}`}
+                                >
+                                    Pokračovat do aplikace
+                                </button>
                             </div>
                         </div>
                     )}
