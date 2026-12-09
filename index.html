@@ -915,6 +915,7 @@
             const [loginId, setLoginId] = useState('');
             const [firstName, setFirstName] = useState('');
             const [lastName, setLastName] = useState('');
+            const [acceptedTerms, setAcceptedTerms] = useState(false);
             const [generatedId, setGeneratedId] = useState('');
 
             const handleLogin = async (e) => {
@@ -932,10 +933,11 @@
             const handleRegister = async (e) => {
                 e.preventDefault();
                 if (!firstName.trim() || !lastName.trim()) return setError('Vyplň jméno a příjmení.');
+                if (!acceptedTerms) return setError('Potvrď prosím souhlas s podmínkami používání.');
                 setLoading(true); setError('');
                 try {
                     const newPin = Math.floor(10000000 + Math.random() * 90000000).toString();
-                    const profile = { firstName: firstName.trim(), lastName: lastName.trim(), pin: newPin, createdAt: new Date().toISOString() };
+                    const profile = { firstName: firstName.trim(), lastName: lastName.trim(), pin: newPin, shareShifts: false, createdAt: new Date().toISOString() };
                     await db.collection('profiles').doc(newPin).set(profile);
                     setGeneratedId(newPin); setView('success');
                 } catch (err) { setError('Chyba při registraci.'); }
@@ -1009,6 +1011,17 @@
                                     <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1.5 block pl-1">Příjmení</label>
                                     <input type="text" value={lastName} onChange={e => setLastName(e.target.value)} placeholder="např. Novák" className="w-full font-semibold p-3.5 bg-[#EEF2F6] dark:bg-[#1E2636] rounded-xl border border-slate-200/80 dark:border-[#2E394B] outline-none focus:ring-2 ring-[#007AFF] text-slate-900 dark:text-white text-sm" required />
                                 </div>
+                                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#F6F8FB] dark:bg-[#10151F] border border-slate-200/70 dark:border-[#232C3B] cursor-pointer text-left">
+                                    <input
+                                        type="checkbox"
+                                        checked={acceptedTerms}
+                                        onChange={e => setAcceptedTerms(e.target.checked)}
+                                        className="mt-0.5 w-4 h-4 accent-[#007AFF] rounded shrink-0"
+                                    />
+                                    <span className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                                        Rozumím, že výpočty mzdy jsou orientační a nenahrazují výplatní pásku. Mé jméno bude v seznamu kolegů (sdílení časů směn je ve výchozím stavu vypnuté).
+                                    </span>
+                                </label>
                                 <button type="submit" className="w-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold py-3.5 rounded-xl flex items-center justify-center gap-2 active:scale-[0.98] transition-all mt-3 text-sm">
                                     {loading ? <i className="fa-solid fa-spinner fa-spin text-base"></i> : <i className="fa-solid fa-user-plus"></i>} Vytvořit účet
                                 </button>
@@ -1702,6 +1715,59 @@
             const [editingPeerPin, setEditingPeerPin] = useState(null);
             const [editingPeerName, setEditingPeerName] = useState('');
             const [selectedPeerPin, setSelectedPeerPin] = useState(null);
+            const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false);
+            const [deleteAccountLoading, setDeleteAccountLoading] = useState(false);
+
+            const APP_VERSION = '2.4';
+            const PATCH_NOTES = [
+                { icon: 'fa-wand-magic-sparkles', title: 'Čistý iOS vzhled & gesta', text: 'Nový Cool Gray kabát, plynulé přechody záložek a stažení oken dolů za horní proužek.' },
+                { icon: 'fa-users', title: 'Kolegové v kalendáři', text: 'Sleduj vybrané kolegy hvězdičkou, nahraj si profilovku s výřezem a sleduj společné směny.' },
+                { icon: 'fa-shield-halved', title: 'Soukromí pod kontrolou', text: 'Sdílení směn je nově ve výchozím stavu vypnuté a v Nastavení můžeš kdykoli smazat účet.' }
+            ];
+            const [showWhatsNew, setShowWhatsNew] = useState(false);
+
+            useEffect(() => {
+                if (!isInitializing && activePin && !globalError) {
+                    const seen = localStorage.getItem('wt-last-seen-version');
+                    if (seen !== APP_VERSION) {
+                        setShowWhatsNew(true);
+                    }
+                }
+            }, [isInitializing, activePin, globalError]);
+
+            const handleDismissWhatsNew = () => {
+                localStorage.setItem('wt-last-seen-version', APP_VERSION);
+                setShowWhatsNew(false);
+            };
+
+            const handleDeleteAccount = async () => {
+                if (!activePin || !db || deleteAccountLoading) return;
+                setDeleteAccountLoading(true);
+                try {
+                    const shiftsSnap = await db.collection(`shifts_${activePin}`).get();
+                    const batch = db.batch();
+                    shiftsSnap.forEach(d => batch.delete(d.ref));
+                    batch.delete(db.collection('settings').doc(activePin));
+                    batch.delete(db.collection('profiles').doc(activePin));
+                    if (settings.calendarToken) {
+                        batch.delete(db.collection('calendar_tokens').doc(settings.calendarToken));
+                    }
+                    await batch.commit();
+                    localStorage.removeItem('wage-tracker-pin');
+                    localStorage.removeItem(`wt-cache-peer-shifts-${activePin}`);
+                    localStorage.removeItem(`wt-cache-starred-${activePin}`);
+                    setShowDeleteAccountModal(false);
+                    setActivePin(null);
+                    setShifts({});
+                    setPeerShifts({});
+                    showToast('Účet i všechna data byla smazána');
+                } catch (err) {
+                    console.error('Delete account error:', err);
+                    showToast('Nepodařilo se smazat účet');
+                } finally {
+                    setDeleteAccountLoading(false);
+                }
+            };
             const avatarUploadTargetRef = useRef(null);
             const avatarFileInputRef = useRef(null);
             const [avatarCropDraft, setAvatarCropDraft] = useState(null); // { targetPin, imageSrc }
@@ -1897,7 +1963,7 @@
                                     lastName: data.lastName || '',
                                     name: getProfileFullName(data),
                                     avatar: data.avatar || '',
-                                    shareShifts: data.shareShifts !== false,
+                                    shareShifts: data.shareShifts === true,
                                     hiddenFromDirectory: Boolean(data.hiddenFromDirectory),
                                     isAdmin: Boolean(data.isAdmin)
                                 };
@@ -1911,7 +1977,7 @@
                             const validStarred = starredList.filter(pin => {
                                 if (!pin || pin === activePin) return false;
                                 const p = profileByPin[pin];
-                                return p && p.shareShifts !== false && !p.hiddenFromDirectory;
+                                return p && p.shareShifts === true && !p.hiddenFromDirectory;
                             });
                             if (validStarred.length > 0) {
                                 const peerSnaps = await Promise.all(
@@ -1981,7 +2047,7 @@
                             lastName: data.lastName || '',
                             name: getProfileFullName(data),
                             avatar: data.avatar || '',
-                            shareShifts: data.shareShifts !== false,
+                            shareShifts: data.shareShifts === true,
                             hiddenFromDirectory: Boolean(data.hiddenFromDirectory),
                             isAdmin: Boolean(data.isAdmin)
                         });
@@ -2011,7 +2077,7 @@
                 return starredPeers.filter(pin => {
                     if (!pin || pin === activePin) return false;
                     const p = profileMap[pin];
-                    return p && p.shareShifts !== false && !p.hiddenFromDirectory;
+                    return p && p.shareShifts === true && !p.hiddenFromDirectory;
                 });
             }, [starredPeers, allProfiles, activePin]);
 
@@ -2190,7 +2256,7 @@
 
             const handleToggleMyShareShifts = async () => {
                 if (!activePin || !db) return;
-                const next = !(myProfile?.shareShifts !== false);
+                const next = !(myProfile?.shareShifts === true);
                 try {
                     await db.collection('profiles').doc(activePin).set({ shareShifts: next }, { merge: true });
                     showToast(next ? 'Sdílení směn zapnuto' : 'Sdílení směn vypnuto');
@@ -6911,9 +6977,9 @@
                                         <button 
                                             type="button"
                                             onClick={handleToggleMyShareShifts}
-                                            className={`w-11 h-6 rounded-full transition-colors relative flex items-center shrink-0 ${myProfile?.shareShifts !== false ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-[#2A3447]'}`}
+                                            className={`w-11 h-6 rounded-full transition-colors relative flex items-center shrink-0 ${myProfile?.shareShifts === true ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-[#2A3447]'}`}
                                         >
-                                            <div className={`w-5 h-5 bg-white rounded-full absolute ios-switch-knob shadow-xs ${myProfile?.shareShifts !== false ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
+                                            <div className={`w-5 h-5 bg-white rounded-full absolute ios-switch-knob shadow-xs ${myProfile?.shareShifts === true ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
                                         </button>
                                     </div>
                                 </div>
@@ -6948,6 +7014,14 @@
                                     className="w-full py-3.5 rounded-2xl font-semibold text-sm text-rose-500 bg-white dark:bg-[#151B26] border border-slate-200/80 dark:border-[#232C3B] shadow-xs hover:bg-rose-50/50 dark:hover:bg-rose-950/20 active:scale-[0.98] transition-all flex items-center justify-center gap-2"
                                 >
                                     <i className="fa-solid fa-arrow-right-from-bracket text-xs"></i> Odhlásit se z aplikace
+                                </button>
+
+                                <button 
+                                    type="button"
+                                    onClick={() => setShowDeleteAccountModal(true)} 
+                                    className="w-full py-3 rounded-2xl font-medium text-xs text-slate-400 hover:text-rose-500 transition-colors flex items-center justify-center gap-1.5"
+                                >
+                                    <i className="fa-solid fa-trash-can text-[11px]"></i> Smazat účet a všechna data
                                 </button>
                             </div>
                         </div>
@@ -8668,7 +8742,7 @@
                                             visibleList.map(p => {
                                                 const isMe = p.pin === activePin;
                                                 const isStarred = starredPeers.includes(p.pin);
-                                                const canFollow = !isMe && p.shareShifts !== false;
+                                                const canFollow = !isMe && p.shareShifts === true;
                                                 const status = peerLiveStatus[p.pin];
                                                 const monthStats = peerMonthSummaryMap[p.pin];
                                                 const isEditingThis = editingPeerPin === p.pin;
@@ -8702,7 +8776,7 @@
                                                                             <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-[#2A3447] text-slate-500 dark:text-slate-300">Skrytý</span>
                                                                         )}
                                                                     </div>
-                                                                    {p.shareShifts === false ? (
+                                                                    {p.shareShifts !== true ? (
                                                                         <p className="text-[11px] text-slate-400 flex items-center gap-1">
                                                                             <i className="fa-solid fa-lock text-[9px]"></i> Soukromý rozvrh
                                                                         </p>
@@ -8803,10 +8877,10 @@
                                                                         </button>
                                                                         <button
                                                                             type="button"
-                                                                            onClick={() => handleAdminUpdateProfile(p.pin, { shareShifts: p.shareShifts === false })}
+                                                                            onClick={() => handleAdminUpdateProfile(p.pin, { shareShifts: p.shareShifts !== true })}
                                                                             className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1E2636] border border-slate-200/80 dark:border-[#2E394B] text-[11px] font-medium text-slate-700 dark:text-slate-200 active:scale-95"
                                                                         >
-                                                                            {p.shareShifts === false ? 'Povolit sdílení' : 'Vypnout sdílení'}
+                                                                            {p.shareShifts !== true ? 'Povolit sdílení' : 'Vypnout sdílení'}
                                                                         </button>
                                                                         <button
                                                                             type="button"
@@ -8837,6 +8911,91 @@
                             onCancel={() => { if (!avatarSaving) setAvatarCropDraft(null); }}
                             onConfirm={handleConfirmAvatarCrop}
                         />
+                    )}
+
+                    {/* --- DELETE ACCOUNT CONFIRMATION MODAL --- */}
+                    {showDeleteAccountModal && (
+                        <div 
+                            className="fixed inset-0 bg-black/50 backdrop-blur-xs z-[70] flex items-center justify-center p-4 animate-fade-in"
+                            onClick={(e) => { if (e.target === e.currentTarget && !deleteAccountLoading) setShowDeleteAccountModal(false); }}
+                        >
+                            <div 
+                                className="bg-white dark:bg-[#151B26] border border-slate-200/80 dark:border-[#232C3B] rounded-2xl p-5 sm:p-6 w-full max-w-xs sm:max-w-sm shadow-2xl animate-scale-in text-center"
+                                onClick={(e) => e.stopPropagation()}
+                            >
+                                <div className="w-11 h-11 rounded-xl bg-rose-500/10 dark:bg-rose-500/20 text-rose-500 flex items-center justify-center mx-auto mb-3 text-lg">
+                                    <i className="fa-solid fa-trash-can"></i>
+                                </div>
+                                <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-1">
+                                    Smazat účet a data?
+                                </h3>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mb-5 leading-relaxed">
+                                    Tato akce je nevratná. Trvale smaže tvůj profil, profilovku, nastavení i všechny uložené směny.
+                                </p>
+                                <div className="space-y-2">
+                                    <button
+                                        type="button"
+                                        disabled={deleteAccountLoading}
+                                        onClick={handleDeleteAccount}
+                                        className="w-full py-2.5 bg-rose-500 hover:bg-rose-600 disabled:opacity-50 text-white font-semibold text-xs rounded-xl active:scale-[0.98] transition-all flex items-center justify-center gap-1.5"
+                                    >
+                                        {deleteAccountLoading ? <i className="fa-solid fa-spinner fa-spin"></i> : <i className="fa-solid fa-trash-can text-xs"></i>}
+                                        Trvale smazat vše
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={deleteAccountLoading}
+                                        onClick={() => setShowDeleteAccountModal(false)}
+                                        className="w-full py-2 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 font-medium text-xs transition-colors"
+                                    >
+                                        Zrušit
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* --- PATCH NOTES / WHAT'S NEW MODAL --- */}
+                    {showWhatsNew && (
+                        <div 
+                            className="fixed inset-0 bg-black/50 backdrop-blur-xs z-[70] flex items-center justify-center p-4 animate-fade-in"
+                            onClick={(e) => { if (e.target === e.currentTarget) handleDismissWhatsNew(); }}
+                        >
+                            <div 
+                                className="bg-white dark:bg-[#151B26] border border-slate-200/80 dark:border-[#232C3B] rounded-2xl p-5 sm:p-6 w-full max-w-sm shadow-2xl animate-scale-in"
+                                onClick={(e) => e.stopPropagation()}
+                            >
+                                <div className="flex items-center gap-3 mb-4">
+                                    <div className="w-10 h-10 rounded-xl bg-[#007AFF] text-white flex items-center justify-center shrink-0">
+                                        <i className="fa-solid fa-sparkles text-base"></i>
+                                    </div>
+                                    <div>
+                                        <h3 className="text-base font-bold text-slate-900 dark:text-white leading-tight">Novinky ve WageTrackeru</h3>
+                                        <p className="text-[11px] text-slate-400 font-medium">Verze {APP_VERSION}</p>
+                                    </div>
+                                </div>
+                                <div className="space-y-3 mb-5">
+                                    {PATCH_NOTES.map((item, idx) => (
+                                        <div key={idx} className="flex items-start gap-3 p-3 rounded-xl bg-[#F6F8FB] dark:bg-[#10151F] border border-slate-200/60 dark:border-[#232C3B]">
+                                            <div className="w-8 h-8 rounded-lg bg-[#007AFF]/10 dark:bg-[#0A84FF]/20 text-[#007AFF] dark:text-[#0A84FF] flex items-center justify-center shrink-0 mt-0.5">
+                                                <i className={`fa-solid ${item.icon} text-xs`}></i>
+                                            </div>
+                                            <div>
+                                                <p className="text-xs font-semibold text-slate-900 dark:text-white">{item.title}</p>
+                                                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">{item.text}</p>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={handleDismissWhatsNew}
+                                    className="w-full py-3 bg-[#007AFF] hover:bg-[#0066D6] text-white font-semibold text-xs rounded-xl active:scale-[0.98] transition-all"
+                                >
+                                    Rozumím
+                                </button>
+                            </div>
+                        </div>
                     )}
                 </div>
             );
