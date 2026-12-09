@@ -1749,6 +1749,20 @@
                 setShowWhatsNew(false);
             };
 
+            useEffect(() => {
+                const isBlockingModalOpen = (!isInitializing && activePin && !globalError && !termsAccepted) || showWhatsNew;
+                if (isBlockingModalOpen) {
+                    const prevBody = document.body.style.overflow;
+                    const prevHtml = document.documentElement.style.overflow;
+                    document.body.style.overflow = 'hidden';
+                    document.documentElement.style.overflow = 'hidden';
+                    return () => {
+                        document.body.style.overflow = prevBody;
+                        document.documentElement.style.overflow = prevHtml;
+                    };
+                }
+            }, [isInitializing, activePin, globalError, termsAccepted, showWhatsNew]);
+
             const handleDeleteAccount = async () => {
                 if (!activePin || !db || deleteAccountLoading) return;
                 setDeleteAccountLoading(true);
@@ -8966,8 +8980,8 @@
 
                     {/* --- MANDATORY TERMS / PRIVACY CONSENT MODAL --- */}
                     {!isInitializing && activePin && !globalError && !termsAccepted && (
-                        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[80] flex items-center justify-center p-4 animate-fade-in">
-                            <div className="bg-white dark:bg-[#151B26] border border-slate-200/80 dark:border-[#232C3B] rounded-2xl p-5 sm:p-6 w-full max-w-sm max-h-[85dvh] overflow-y-auto shadow-2xl animate-scale-in">
+                        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[80] flex items-center justify-center p-4 animate-fade-in touch-none overscroll-none">
+                            <div className="bg-white dark:bg-[#151B26] border border-slate-200/80 dark:border-[#232C3B] rounded-2xl p-5 sm:p-6 w-full max-w-sm max-h-[85dvh] overflow-y-auto touch-pan-y overscroll-contain shadow-2xl animate-scale-in">
                                 <div className="flex items-center gap-3 mb-4">
                                     <div className="w-10 h-10 rounded-xl bg-[#007AFF] text-white flex items-center justify-center shrink-0">
                                         <i className="fa-solid fa-shield-halved text-base"></i>
